@@ -1,0 +1,294 @@
+version: 18
+title: Векторы и матрицы
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 860cb412-0ba3-581a-9936-3596b735d81b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 03. Векторы и матрицы
+- id: d7285174-7ac2-5dcf-9b51-2116c4745f82
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Матричное умножение, линейная система и операции над векторами.
+- id: 0fcd4bab-5379-5036-b327-44abf112f4d3
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Индексы элементов начинаются с нуля.
+- id: b1e5e1f8-53ed-403d-adf0-1b9680544612
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: ORIGIN := 0
+- id: 40a4d0ad-e898-5b2f-aad1-cc796c976c01
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Квадратная матрица коэффициентов A (2 × 2).
+- id: 27bf3b32-a015-4b24-ab98-b0248e2f5bfa
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: A := [[2,1],[1,3]]
+- id: 5836fb9b-52c2-57fa-bd8d-6e764541fe14
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 114.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор-столбец правой части B.
+- id: 5cfe595d-dd43-4e05-96ac-8e04e356b507
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 124.0
+  source: B := [3,5]
+- id: 32ac4764-5056-5443-bae7-582351662e16
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 149.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Матричное произведение A·B: столбец (11; 18).'
+- id: 92492142-dd6c-4d74-b631-806b99dae303
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 162.0
+  source: A*B =
+- id: d23504cb-416f-52d9-9a89-df530b432aac
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 193.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Определитель матрицы: 5. Матрица обратима.'
+- id: 0ba4832c-6c03-4460-80ce-bbca84ee2d18
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 203.0
+  source: det(A) =
+- id: 31d2be69-f7dc-5bef-8a30-d62b49e5a298
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 222.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Решение линейной системы A·X = B.
+- id: 0c4598dc-aa5c-42f3-985a-62fecaa37725
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 232.0
+  source: X := lsolve(A,B)
+- id: f7727579-da03-5596-9fa6-16025f70b230
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 313.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 03. Векторы и матрицы — продолжение
+- id: d503d290-92c9-513e-a32f-4797b1c9c805
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 322.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Точный вектор решения: (4/5; 7/5).'
+- id: 4a7522f5-47e6-4a68-80cf-fe69ebc20496
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: X ->
+- id: 3c5efa2c-86a8-50b9-86b8-d6cf012004cc
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 369.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Проверка решения: произведение A·X совпадает с B.'
+- id: 2ae2ee16-8e46-43ff-8cbf-96968d6b6795
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 382.0
+  source: A*X =
+- id: c0bc2c83-8c42-508e-b885-33a63bdce4f8
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 413.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Первый элемент решения при ORIGIN = 0.
+- id: 145968e1-bbe3-49ab-8910-8f29ef48ae2f
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 423.0
+  source: X[0,0] =
+- id: 1b13e85c-d461-5585-abee-733fd66adfbe
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 442.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Первый трёхмерный вектор.
+- id: 8e7ffb34-117b-4c29-85f7-8c49d6cf7520
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 452.0
+  source: u := [1,2,3]
+- id: a4c728a9-ce3f-5425-a6f0-d096d8f10bdd
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 490.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Второй трёхмерный вектор.
+- id: d1bb4838-e94e-491a-8af9-d4f0f2a18673
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 500.0
+  source: v := [4,5,6]
+- id: 1efa8bab-fcd2-5383-b35c-2783503cf749
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 538.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Скалярное произведение: 32.'
+- id: 87d7abf8-60f4-41df-88cd-559c2d680de6
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 548.0
+  source: dot(u,v) =
+- id: f65000d8-891b-5b06-b622-6edaba223154
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 613.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 03. Векторы и матрицы — продолжение
+- id: d6e45b38-87e4-5097-addc-c13762c0c80b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 622.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Векторное произведение: (−3; 6; −3).'
+- id: a0666555-b8f7-4c38-8170-cff511d26b22
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 638.0
+  source: cross(u,v) =
+- id: c11923c8-10e5-5268-bc16-3483de785d3c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 670.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Поэлементное произведение: (4; 10; 18).'
+- id: f6dda858-f378-490a-acd3-1cb165d38bc6
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 686.0
+  source: hadamard(u,v) =
+- id: 43fb2e29-c4c1-525f-b12b-b43b6bdf3858
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 724.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените B и проверьте равенство A·X = B.'

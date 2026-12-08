@@ -1,0 +1,195 @@
+version: 18
+title: Функции
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 1095f320-cc5e-5495-af2b-457c4bb17241
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 02. Функции
+- id: 7b0d0be1-2d6c-591a-81c2-e5f20d686d9c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Определение собственных функций и вызов встроенных функций.
+- id: 5679d3a4-d5f2-59bf-8775-f87ead2ac0d7
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Коэффициент k, используемый в функции f.
+- id: 34b1d1cf-433a-4de0-a61f-cb4920f9b6ff
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: k := 2
+- id: 801b28bb-8dcf-547e-9232-fd5242a50050
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Функция одного аргумента t.
+- id: a8756d8d-853e-4e55-9628-e78ef3942cf9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: f(t) := k*t^2 - t + 1
+- id: 30c0fd60-d97c-565b-af82-c6ea1958b155
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 102.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Значение функции при t = 3: 16.'
+- id: 6adf65af-3ffc-4da3-b75a-1eca3b25c396
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 112.0
+  source: f(3) =
+- id: e02c5ac5-1b54-5f68-ba89-be07d73828f1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 131.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Функция двух независимых аргументов.
+- id: 3aee8886-4365-496f-be99-6e229c84e303
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 141.0
+  source: g(x,y) := x^2 + y^2
+- id: 607f5ce8-d324-5bc2-af34-2921c155c2be
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 160.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Подстановка x = 2 и y = 3: результат 13.'
+- id: f7bccb4c-0d91-4c7b-b28c-5f71215455a3
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 170.0
+  source: g(2,3) =
+- id: f74f1755-9e18-5e84-a4d7-fd24c6f5de46
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 189.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Синус угла 30 градусов: 0,5.'
+- id: bba5e4d6-ced6-43e2-8238-13e15d698253
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 199.0
+  source: sin(30{deg}) =
+- id: 2c3bb690-bf4c-5dbf-b97e-c3e9d27715cb
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 218.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Натуральный логарифм экспоненты: 2.'
+- id: e0b7e5d5-d37a-4c64-90c7-74264b3b1b0b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 228.0
+  source: ln(exp(2)) =
+- id: 448b4315-c33c-5258-933b-b1fca690a194
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 247.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Модуль отрицательного числа: 7.'
+- id: e48a2fbf-47c0-479b-8ffb-5eba5081d503
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 257.0
+  source: abs(-7) =
+- id: c1348712-8aa5-5de9-83f9-879ee0a0df94
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 02. Функции — продолжение
+- id: 3f786782-c90f-5b36-a778-9f46e67a4cc6
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените k и сравните f(3) до и после пересчёта.'

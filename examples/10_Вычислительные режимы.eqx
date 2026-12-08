@@ -1,0 +1,225 @@
+version: 18
+title: Вычислительные режимы
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: acc3e96b-7fae-589e-9d14-9157548f4bc3
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 10. Вычислительные режимы
+- id: bd1fc04d-c14a-5441-b98d-23b50caa3b09
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Сравните этот лист в точном, гибридном и быстром режимах.
+- id: 36f7f0f9-193b-5740-8dc5-690e3ff76f0f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Индекс первого элемента вектора равен нулю.
+- id: 5889c157-d3f8-46ed-995f-b6834d1983e1
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: ORIGIN := 0
+- id: e56b7711-5402-5958-a7c4-7fe31ad93556
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Точная дробь 1/3.
+- id: a34a51a8-b037-4f3d-80bf-ca2ca9257993
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: q := 1/3
+- id: af048248-8443-5594-a3b0-aecb8ae7117a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 108.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Числовой вывод дроби с текущими настройками округления.
+- id: c968d324-b99a-42d2-b627-32cc69722b43
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 118.0
+  source: q =
+- id: 3f4e61a3-02dd-5d37-8a25-a9805cec561f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 135.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Символьный вывод дроби без округления.
+- id: 27680e5e-33e4-483b-8419-537efc46a510
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 147.0
+  source: q ->
+- id: 187cdc25-be01-5062-9ab0-e01b2747ebe7
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 166.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Численный корень √2: приближённый результат.'
+- id: 6313c94b-8707-4008-ac99-bf906eb7350f
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 176.0
+  source: nsolve(x^2==2,x,1,2) =
+- id: 011d3275-8ac9-56e2-a16e-70740d923cda
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 201.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Вектор аргументов: 201 точка от 0 до 2.'
+- id: 078df847-c0b4-4a5d-a717-bba7b128d718
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 211.0
+  source: X := 0..2,0.01
+- id: 7b196592-72dd-59e8-8da5-1414e2662ddd
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 230.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Векторизация синуса по всем аргументам.
+- id: 335c5cee-a58a-4c52-a234-259061a805e8
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 240.0
+  source: Y := vectorize(sin(X))
+- id: cf5ba88e-a911-5430-942a-3f3062e91432
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 10. Вычислительные режимы — продолжение
+- id: 711ffe35-835e-5d28-b71b-f56a202f7ac9
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Элемент с индексом 50 соответствует x = 0,5.
+- id: 62b6d29b-220c-4692-be93-6db0b3f3796c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: Y[50] =
+- id: a163f229-676f-562b-8b9b-a86b55c80a96
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График значений Y = sin(X).
+- id: cf13362a-86aa-48f5-8f9c-09e7c7bd33e0
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  series:
+    curves:
+    - x_variable: X
+      y_variable: Y
+      id: 1527077f-d6cf-4b04-9ed9-0295045b0b62
+      label: sin(x)
+    x_unit: null
+    y_unit: null
+    legend: true
+  width_mm: 155
+  height_mm: 70
+  title: Вычисление вектора
+  x_label: x
+  y_label: y
+- id: e66d2981-497f-57b0-98e9-ff5206f3ccf4
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 448.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Переключите вычислительный режим, сравните метки ≈ и'
+  - runs:
+    - text: время пересчёта.

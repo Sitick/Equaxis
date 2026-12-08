@@ -1,0 +1,324 @@
+version: 18
+title: RC-цепь
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: ba2fe77f-1a58-57e4-bd28-e2dd18c74dcc
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 11. RC-цепь
+- id: 357402f8-2257-5fbf-a8c8-b03af1632b40
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Заряд изначально разряженного конденсатора через резистор.
+  - runs:
+    - text: Идеальный источник постоянного напряжения.
+- id: c46f41c7-bcb4-5b4f-9175-1c0a44ec4fab
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 51.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: E — напряжение источника.
+- id: 828ad7c4-fe78-481d-8921-0f0eb7b53cea
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 61.0
+  source: E := 24{V}
+- id: 1da94ed7-bf1e-534a-b32e-f71ee842ad76
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 80.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: R — сопротивление последовательного резистора.
+- id: e9da7966-bd26-46ec-b370-80edb02d2bf8
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 90.0
+  source: R := 4.7{kohm}
+- id: be2ec88a-a7d9-565f-8ed1-20b1752af98a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 109.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: C — ёмкость конденсатора.
+- id: 2b244725-6a49-4c93-8f71-5b2708bb060d
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 119.0
+  source: C := 100{uF}
+- id: 1e605d7f-aa38-5401-ab4c-a649fb5c5731
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 138.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Постоянная времени RC: 0,47 с.'
+- id: 4cd54008-61ad-4b9a-9f2d-a904b6cc2f2a
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 148.0
+  source: tau := R*C =
+- id: 226131ee-acf1-5bd2-a28b-a0ffc0a4e45f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 167.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: U(t) — напряжение на конденсаторе в момент t.
+- id: f5c8a7a5-10d8-4212-930e-29ced47e0806
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 177.0
+  source: U(t) := E*(1-exp(-t/tau))
+- id: 95087cf7-3893-5530-b7c5-51ff63199288
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 202.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: I(t) — ток зарядки в момент t.
+- id: 187be1a5-e0a1-44c1-8857-47f522fee8f0
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 212.0
+  source: I(t) := (E/R)*exp(-t/tau)
+- id: 2ddf109b-3fb0-56b4-aeb5-9c5321fa1dae
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 237.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Время достижения 90% напряжения источника: около 1,082215 с.'
+- id: dfd76f59-2f7b-452f-a51c-24565f2d2b23
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 247.0
+  source: T90 := nsolve(U(t)==0.9*E,t,0{s},5{s}) =
+- id: 140426a9-b607-5494-8c54-6c33c5d52cdb
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 11. RC-цепь — продолжение
+- id: dc3f3b1d-27c7-5633-ae53-f0aab2ad19b4
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Заряд, накопленный к T90: около 2,16 мКл.'
+- id: 671d7634-c4c3-453d-ad25-1c2124de0970
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: Q90 := integrate(I(t),t{s},0{s},T90) =
+- id: b8f80224-e6a0-5309-a95a-2a5fe0379d53
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 366.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Начальный ток зарядки: около 5,106 мА.'
+- id: 2b55bd72-0d81-4fe0-927d-b20682e349f4
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 376.0
+  source: to(I(0{s}),{mA}) =
+- id: 8da0d44f-f245-52a1-bda3-9fd1ef5924c9
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 395.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор времени от 0 до 2,5 с с шагом 0,01 с.
+- id: 1a8c302d-d3c7-4588-97c4-dc12ce306cd5
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 405.0
+  source: T := (0..2.5,0.01){s}
+- id: a362f27a-db28-5633-8e21-1bc21d76d409
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 424.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор напряжений для графика.
+- id: 6420d5bf-286f-45ba-9154-b1ec649dcadc
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 434.0
+  source: Uv := vectorize(U(T))
+- id: 7d1a2ca8-2933-53bb-91df-6144eee7d2eb
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 453.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор токов для графика.
+- id: 748f903c-f964-4fb7-8498-6ef0494987cd
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 463.0
+  source: Iv := vectorize(I(T))
+- id: 5fc57071-c21b-5610-aa3e-6d068c6eba17
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 614.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 11. RC-цепь — продолжение
+- id: bcebca11-49db-51e4-86f2-b0f9a772feb7
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 628.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График 1. Напряжение конденсатора приближается к E.
+- id: 98c5b2db-b258-4a75-b71b-d9e531fcfed9
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 638.0
+  series:
+    curves:
+    - x_variable: T
+      y_variable: Uv
+      id: 33349c9f-c65c-44f4-9e53-4a3152e92fda
+      label: U(t)
+    x_unit: s
+    y_unit: V
+    legend: true
+  width_mm: 155
+  height_mm: 83
+  title: Напряжение конденсатора
+  x_label: ''
+  y_label: ''
+- id: 556a7402-ded0-5c07-98d2-6a10c997d96f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 729.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График 2. Ток зарядки экспоненциально уменьшается.
+- id: 8cd515ef-7ca3-45ee-ad32-d101da603d4b
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 739.0
+  series:
+    curves:
+    - x_variable: T
+      y_variable: Iv
+      id: 72c8f8e5-bc91-44ea-9ab1-2097709437ab
+      label: I(t)
+    x_unit: s
+    y_unit: mA
+    legend: true
+  width_mm: 155
+  height_mm: 83
+  title: Ток зарядки
+  x_label: ''
+  y_label: ''
+- id: 9c057b32-ba78-5a58-90b1-9d76d6526db1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 830.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Удвойте R: постоянная времени и T90 удвоятся, заряд'
+  - runs:
+    - text: при 90% останется прежним.

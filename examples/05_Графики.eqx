@@ -1,0 +1,210 @@
+version: 18
+title: Графики
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 217302c7-e332-5ce8-85d5-1ad82f6e8722
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 05. Графики
+- id: ae946eaf-9594-5c34-af38-ef9a5f866ad0
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Построение графиков по заранее рассчитанным векторам X и Y.
+- id: 27366bf0-5f8f-572c-834d-c142f3ef4441
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Аргумент от 0 до 6,3 с шагом 0,05 (радианы).
+- id: 21ce07d3-c390-47d1-851d-911a3d693650
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: X := 0..6.3,0.05
+- id: d0cf0ba2-ae05-5acd-a198-b754f54c2cef
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор значений синуса в каждой точке X.
+- id: af9e2f5d-27b5-4084-9e37-944a9759516a
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: Y1 := vectorize(sin(X))
+- id: 083b41c9-ac60-5368-bc04-0eade76fbbd3
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 102.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор значений косинуса в каждой точке X.
+- id: d3b89cb2-5cd0-4eee-9d35-190937842b14
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 112.0
+  source: Y2 := vectorize(cos(X))
+- id: 37561117-bb9e-5dd3-9587-2f6613dfdc3b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 131.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'График 1. Две кривые на общих осях: sin(x) и cos(x).'
+- id: 99e905aa-5793-4ad3-b2d3-8c7ae307dc72
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 141.0
+  series:
+    curves:
+    - x_variable: X
+      y_variable: Y1
+      id: 6a9a74b8-22fb-4c41-90eb-3d18f6e960bd
+      label: sin(x)
+    - x_variable: X
+      y_variable: Y2
+      id: 31118049-fd75-44ce-bc20-dbd4d0b4391f
+      label: cos(x)
+    x_unit: null
+    y_unit: null
+    legend: true
+  width_mm: 155
+  height_mm: 100
+  title: Синус и косинус
+  x_label: x
+  y_label: y
+- id: 1a1d04ea-4853-59dc-9339-c3d12307ecf9
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 05. Графики — продолжение
+- id: c18d9602-78b9-5d8e-b295-b498574b74f1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Коэффициент затухания a.
+- id: ec4a0ddf-0639-40e9-8140-5fdc7e77a2e7
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: a := 0.5
+- id: 5d09ebb0-53cb-544b-82b5-fc27d1d6b3a4
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор значений экспоненты с отрицательным показателем.
+- id: 6b004297-8868-43b0-8b5e-a238f915d219
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: Y3 := vectorize(exp(-a*X))
+- id: dd83394c-89d2-5842-9ab5-fe4a2afa61cf
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 389.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График 2. Экспонента убывает от 1 к нулю.
+- id: 21b1e015-2558-449e-8f07-43e7044aa498
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 399.0
+  series:
+    curves:
+    - x_variable: X
+      y_variable: Y3
+      id: d69ef837-0dd0-46ac-9341-030a49926546
+      label: exp(-a*x)
+    x_unit: null
+    y_unit: null
+    legend: true
+  width_mm: 155
+  height_mm: 100
+  title: Экспоненциальное затухание
+  x_label: x
+  y_label: y
+- id: 6374199d-0261-5ff4-8c59-0e7091766a5f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 507.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените a с 0,5 на 1 и сравните скорость затухания.'

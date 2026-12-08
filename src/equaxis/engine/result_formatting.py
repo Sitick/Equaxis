@@ -1,0 +1,238 @@
+"""Shared formatting of cached immutable values, without executing source expressions."""
+
+from dataclasses import replace
+from sympy import Expr, Float
+from equaxis.units import SI_REGISTRY, UnitKind
+from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH
+from equaxis.units.constants import BUILTIN_CONSTANTS
+from equaxis.units.parser import parse_unit, parse_unit_syntax
+from equaxis.units.registry import UnitRegistry
+from .context import BooleanValue, MatrixValue, QuantityMatrixValue, QuantityValue, ScalarValue, Value
+from .diagnostics import Diagnostic, EngineError
+from .formatting import _format_quantity, _format_quantity_matrix, _quantity_matrix_units, format_matrix, format_value
+from .isolated import IsolatedResult, IsolatedStatus, MatrixCellPresentation, MatrixPresentation, PresentationKind
+from .limits import EvaluationBudget, fail_limit
+from .matrix_display import CellUnits, MatrixDisplayUnits, compatible_cell_units, linear_display_unit, unit_source
+from .presentation import NumericPresentation, QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, UnitPresentation
+from .quantity_matrix_arithmetic import QuantityMatrixArithmetic
+from .settings import ComputationMode, DisplaySettings
+from .sequence import ResultValue
+from .symbolic import SymbolicUndefined, SymbolicValue
+from .symbolic_matrix import SymbolicMatrix
+from .symbolic_presentation import parse_symbolic_presentation, symbolic_matrix_presentation, symbolic_presentation
+from .undefined import UndefinedValue
+
+
+def _presentation(value: Value, display: DisplaySettings, result: IsolatedResult, budget: EvaluationBudget,
+                  *, overrides=None) -> IsolatedResult:
+    presentation = _format_presentation(value, display, result, budget, overrides=overrides)
+    if presentation.status == IsolatedStatus.VALUE and _is_numeric_approximation(value):
+        return replace(presentation, approximate=True)
+    return presentation
+
+
+def _is_numeric_approximation(value: Value) -> bool:
+    if isinstance(value, (ScalarValue, QuantityValue)) and value.explicit_approximation:
+        return True
+    if isinstance(value, (MatrixValue, QuantityMatrixValue)):
+        return any(number.has(Float) for number in value.matrix)
+    if isinstance(value, (BooleanValue, UndefinedValue)) or value.settings.mode is ComputationMode.EXACT:
+        return False
+    number = value.canonical if isinstance(value, QuantityValue) else value.number
+    return value.significant_digits is None and number.has(Float)
+
+
+def _format_presentation(value: Value, display: DisplaySettings, result: IsolatedResult,
+                         budget: EvaluationBudget, *, overrides) -> IsolatedResult:
+    limits = budget.limits
+    try:
+        from .vector_presentation import is_large_vector, vector_presentation
+        if is_large_vector(value):
+            return vector_presentation(value, display, result, budget, overrides=overrides)
+        if isinstance(value, QuantityValue):
+            text, number, symbol = _format_quantity(value, display, limits, budget)
+            unit = UnitPresentation.from_syntax(parse_unit_syntax(symbol)) if symbol else None
+            return replace(result, text=text, kind=PresentationKind.QUANTITY, dimension=value.dimension,
+                           quantity=QuantityPresentation(
+                number, unit, value.kind,
+            ))
+        if isinstance(value, QuantityMatrixValue):
+            return _quantity_matrix(value, display, result, budget, _quantity_matrix_units(value, display, budget, overrides))
+        if isinstance(value, MatrixValue):
+            text, cells = format_matrix(value, display, limits)
+            presentation = tuple(
+                MatrixCellPresentation(cell, PresentationKind.UNDEFINED) if index in value.undefined_indices
+                else _number_presentation(number, cell, display)
+                for index, (number, cell) in enumerate(zip(value.matrix, cells, strict=True))
+            )
+            return replace(result, text=text, kind=PresentationKind.MATRIX, matrix=MatrixPresentation(
+                value.rows, value.cols, presentation,
+            ))
+        text = format_value(value, display, limits=limits, _budget=budget)
+    except EngineError as error:
+        return replace(result, diagnostic=error.diagnostic, status=IsolatedStatus.FORMAT_ERROR)
+    except (ArithmeticError, ValueError, TypeError, RecursionError) as error:
+        return replace(result, diagnostic=Diagnostic("numeric_error", str(error)), status=IsolatedStatus.FORMAT_ERROR)
+    if isinstance(value, BooleanValue):
+        return replace(result, text=text, kind=PresentationKind.BOOLEAN)
+    if isinstance(value, UndefinedValue):
+        return replace(result, text=text, kind=PresentationKind.UNDEFINED)
+    number = _number_presentation(value.number, text, display)
+    constant_id = next((item.identifier for item in BUILTIN_CONSTANTS.values()
+                        if item.unit is None and item.number is value.number), None)
+    return replace(result, text=text, kind=number.kind, fraction=number.fraction, constant_id=constant_id)
+
+
+def _quantity_matrix(
+    value: QuantityMatrixValue, display: DisplaySettings, result: IsolatedResult, budget: EvaluationBudget,
+    selection: MatrixDisplayUnits, *, indices: tuple[int, ...] | None = None,
+) -> IsolatedResult:
+    parts: list[tuple[NumericPresentation, str]] = []
+    text = _format_quantity_matrix(value, display, budget, collect=lambda *part: parts.append(part),
+                                   units=selection, indices=indices)
+    units: dict[str, UnitPresentation | None] = {"": None}
+
+    def unit(symbol: str) -> UnitPresentation | None:
+        if symbol not in units:
+            units[symbol] = UnitPresentation.from_syntax(parse_unit_syntax(symbol))
+        return units[symbol]
+
+    common = unit(selection.common_source)
+    cells = tuple(QuantityMatrixCellPresentation(number, None if common is not None else unit(symbol))
+                  for number, symbol in parts)
+    if indices is None:
+        rows, cols = value.shape
+    else:
+        rows, cols = (1, len(indices)) if value.rows == 1 else (len(indices), 1)
+    matrix = QuantityMatrixPresentation(rows, cols, cells, common)
+    dimension = value.homogeneous_dimension
+    return replace(result, text=text, kind=PresentationKind.QUANTITY_MATRIX, quantity_matrix=matrix,
+                   dimension=dimension, matrix_default_unit=unit_source(selection.default, dimension) if dimension else None)
+
+
+def _with_display_unit(value: Value, source: str, registry: UnitRegistry, budget: EvaluationBudget) -> Value:
+    if not isinstance(source, str) or not 0 < len(source) <= MAX_UNIT_SOURCE_LENGTH:
+        fail_limit("unit_syntax_error", "Недопустимая запись единицы результата")
+    if not isinstance(value, (QuantityValue, QuantityMatrixValue)):
+        fail_limit("invalid_unit_conversion", "Результат не содержит физической величины")
+    if isinstance(value, QuantityMatrixValue) and value.homogeneous_dimension is None:
+        fail_limit("incompatible_dimensions", "Смешанная матрица не имеет общей единицы результата")
+    target = parse_unit(source, registry=registry, budget=budget)
+    if isinstance(value, QuantityMatrixValue):
+        return QuantityMatrixArithmetic(budget, value.settings, None).convert(value, target)
+    if target.dimension != value.dimension:
+        fail_limit("incompatible_dimensions", "Единица результата имеет другую размерность")
+    if not value.compatible_with(target):
+        fail_limit("incompatible_quantity_kinds", "Единица результата имеет другой вид величины")
+    return replace(value, preferred_unit=target)
+
+
+def _format_unit_choice(
+    value: ResultValue, previous: ResultValue, active: str | None, requested: str | None, registry: UnitRegistry,
+    display: DisplaySettings, result: IsolatedResult, budget: EvaluationBudget, *, cell_units: CellUnits = (),
+) -> tuple[IsolatedResult, ResultValue, str | None]:
+    overrides = {}
+    if cell_units:
+        if isinstance(value, QuantityMatrixValue):
+            overrides, discarded = compatible_cell_units(
+                value.shape, lambda index: value.cell_unit(index).dimension, cell_units, registry, budget,
+            )
+        elif isinstance(value, SymbolicMatrix):
+            overrides, discarded = compatible_cell_units(
+                value.shape, lambda index: value.cells[index].dimension, cell_units, registry, budget,
+            )
+        else:
+            discarded = tuple((row, col) for row, col, _ in cell_units)
+        result = replace(result, discarded_cell_units=discarded)
+    if isinstance(value, SymbolicMatrix):
+        return _symbolic_matrix(value, active, requested, registry, display, result, budget, overrides)
+    if isinstance(value, (SymbolicValue, SymbolicUndefined)):
+        issue = None
+        previous_active = active
+        active = None
+        presented = value
+        dimension = None
+        selectable = isinstance(value, SymbolicValue) and value.dimensional and value.remainder is None
+        try:
+            if requested is not None and selectable:
+                if requested == previous_active:
+                    presented, active = previous, requested
+                else:
+                    try:
+                        target = parse_unit(requested, registry=registry, budget=budget)
+                        if target.dimension != value.dimension:
+                            fail_limit("incompatible_dimensions", "Единица результата несовместима с размерностью величины")
+                        if target.kind is not value.kind:
+                            fail_limit("incompatible_quantity_kinds", "Единица результата имеет другой вид величины")
+                        presented, active = replace(value, preferred_unit=target), requested
+                    except EngineError as error:
+                        issue = error.diagnostic
+                        presented, active = previous, previous_active
+            elif requested is not None:
+                issue = Diagnostic("invalid_unit_conversion", "У результата нет доступной общей единицы")
+            if isinstance(value, SymbolicUndefined):
+                text = "undefined"
+                symbolic = parse_symbolic_presentation(text, budget.limits)
+            else:
+                text, symbolic = symbolic_presentation(presented, budget, base=active is None and display.unit_mode == "base")
+                dimension = value.dimension if selectable else None
+        except EngineError as error:
+            return replace(result, status=IsolatedStatus.FORMAT_ERROR, diagnostic=error.diagnostic), value, None
+        return replace(result, text=text, symbolic=symbolic, kind=PresentationKind.SYMBOLIC,
+                       approximate=not isinstance(value, SymbolicUndefined) and value.approximate,
+                       unit_issue=issue, dimension=dimension), presented, active
+    if requested == active:
+        return _presentation(previous, display, result, budget, overrides=overrides), previous, active
+    if requested is None:
+        return _presentation(value, display, result, budget, overrides=overrides), value, None
+    try:
+        presented = _with_display_unit(value, requested, registry, budget)
+        reply = _presentation(presented, display, result, budget, overrides=overrides)
+        if reply.status == IsolatedStatus.FORMAT_ERROR:
+            raise EngineError(reply.diagnostic)
+    except EngineError as error:
+        fallback = _presentation(previous, display, result, budget, overrides=overrides)
+        return replace(fallback, unit_issue=error.diagnostic), previous, active
+    return reply, presented, requested
+
+
+def _symbolic_matrix(value, active, requested, registry, display, result, budget, overrides):
+    base = display.unit_mode == "base"
+    first = value.cells[0]
+    dimension = first.dimension
+    if (dimension is None or dimension.is_dimensionless
+            or any(cell.dimension != dimension for cell in value.cells)):
+        dimension = None
+    target = None
+    issue = None
+    try:
+        if requested is not None:
+            try:
+                if dimension is None:
+                    fail_limit("incompatible_dimensions", "Смешанная матрица не имеет общей единицы результата")
+                target = linear_display_unit(requested, dimension, registry, budget)
+            except EngineError as error:
+                issue = error.diagnostic
+                requested = active if dimension is not None else None
+                if requested is not None:
+                    target = linear_display_unit(requested, dimension, registry, budget)
+        default = target
+        if default is None and dimension is not None and not base:
+            default = first.preferred_unit or SI_REGISTRY.coherent_display_unit(dimension, UnitKind.LINEAR)
+        units = MatrixDisplayUnits.select(dimension, len(value.cells), default, overrides)
+        text, symbolic, preview = symbolic_matrix_presentation(value, budget, base=base, units=units)
+    except EngineError as error:
+        return replace(result, status=IsolatedStatus.FORMAT_ERROR, diagnostic=error.diagnostic), value, None
+    return replace(result, text=text, symbolic=symbolic, kind=PresentationKind.SYMBOLIC,
+                   approximate=value.approximate, vector_preview=preview, unit_issue=issue,
+                   dimension=dimension, matrix_default_unit=unit_source(default, dimension) if dimension else None), value, requested
+
+
+def _number_presentation(number: Expr, text: str, display: DisplaySettings) -> MatrixCellPresentation:
+    if display.number_format == "fraction" and number.is_Rational and "/" in text:
+        numerator, denominator = text.split("/", 1)
+        return MatrixCellPresentation(text, PresentationKind.FRACTION, (numerator, denominator))
+    kind = PresentationKind.REAL if number.is_real is True else PresentationKind.COMPLEX
+    return MatrixCellPresentation(text, kind)
+
+

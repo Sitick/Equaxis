@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equaxis"
+version = "0.11.0"
+description = "Engineering worksheet with a native mathematics editor"
+license = "LicenseRef-Equaxis-GPL-3.0-only-with-MSVC-Runtime-Exception"
+license-files = ["LICENSE", "LICENSE-EXCEPTION.txt"]
+requires-python = ">=3.11"
+dependencies = ["lark>=1.2,<2", "mpmath>=1.3,<1.4", "ruamel.yaml>=0.18,<0.20", "sympy>=1.13,<2"]
+
+[project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.8,<7", "pyqtgraph>=0.14,<0.15"]
+
+[project.scripts]
+equaxis = "equaxis.application.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+equaxis = ["resources/*.ico", "resources/*.png", "resources/*.md", "resources/help/*.md"]

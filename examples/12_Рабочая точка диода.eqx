@@ -1,0 +1,271 @@
+version: 18
+title: Рабочая точка диода
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: ff8de888-3d40-50c8-a438-f9fe6744084d
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 12. Рабочая точка диода
+- id: 5e5a0376-d802-54d0-8f85-c2ba1bf95006
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Идеализированная модель Шокли: диод и последовательный резистор.'
+  - runs:
+    - text: Это не модель конкретного светодиода.
+- id: 1bd76467-dfc2-5645-9628-e16dca32264c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 51.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Индексация элементов результата начинается с нуля.
+- id: 20fdd4a4-bed2-45a8-8ec1-2f0b3bdce9ce
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 61.0
+  source: ORIGIN := 0
+- id: 49281ec8-6bb9-5b30-bc03-1fb22a5c8f8e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 80.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: E — напряжение питания.
+- id: 469f3162-5282-4b29-8045-912b4b4ba02d
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 90.0
+  source: E := 5{V}
+- id: efe81d08-08e5-5d74-bec3-6c9b2a98c72b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 109.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: R — последовательное сопротивление.
+- id: e112d688-7372-4813-8205-61394a53223a
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 119.0
+  source: R := 1{kohm}
+- id: e3c9823f-a48c-5776-af49-52398f7ed4ff
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 138.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Is — ток насыщения идеализированной модели диода.
+- id: 71da0e3c-3849-4e46-ae65-53557b39ce3f
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 148.0
+  source: Is := (10^-12){A}
+- id: d30cb2c8-ecea-501b-b6c1-ea022c9e0eed
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 167.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Ut — тепловое напряжение модели.
+- id: 4a23edab-197d-40f9-93b6-0cef857f53f5
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 177.0
+  source: Ut := 26{mV}
+- id: 8d9a66ff-5a9a-5ce3-82ed-57e0a197539f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 196.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Совместное решение закона Ома и уравнения Шокли. Неизвестные U и
+  - runs:
+    - text: I.
+- id: e043faed-8166-48ab-aa05-56afd7c0f60b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 213.0
+  source: S := nsolve([I==(E-U)/R,I==Is*(exp(U/Ut)-1)],[U,I],[0.6{V},4{mA}])
+- id: f090f59a-a1f0-5c3f-a361-bd65cbc7e244
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 12. Рабочая точка диода — продолжение
+- id: f12b5e14-d32a-5379-a631-95b8d7f7b3fa
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 328.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Столбец решения с индивидуальными единицами напряжения и тока.
+- id: 1c6ef417-5ab0-4bf3-b7a1-f69623ad3def
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: S =
+  display:
+    result_unit: null
+    inherit: true
+    cell_units:
+    - row: 0
+      col: 0
+      unit: V
+    - row: 1
+      col: 0
+      unit: mA
+- id: c3ce3cd6-233e-552b-84aa-e4fc75ae67c0
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 379.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'U — напряжение на диоде: около 0,577459 В.'
+- id: e2119866-e8de-4a5a-a668-1ba79b01f1f7
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 389.0
+  source: U := S[0,0] =
+- id: 1e8e7413-778f-5c51-bc43-dd9ecc39e130
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 408.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'I — ток через диод: около 4,422541 мА.'
+- id: 2fc756c1-951a-4843-906d-f159c15e9aa9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 418.0
+  source: I := S[1,0] =
+- id: 1ca3fcc4-a591-576d-a03c-9880301b8132
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 437.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Контроль закона Кирхгофа: сумма падений напряжения равна 5 В.'
+- id: 5926860e-a09c-4efe-82dc-dde0fb67b38c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 447.0
+  source: U+I*R =
+- id: 1cbe4bc7-59af-57da-a8ee-35b23ea65160
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 466.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Мощность, рассеиваемая диодом.
+- id: cd224e68-5826-4258-9582-02c0486f964b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 476.0
+  source: P := U*I =
+- id: 2d9fc066-79dd-55f2-a9b3-d62219a0e8cf
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 495.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Мощность в милливаттах: около 2,554 мВт.'
+- id: f2a810fc-b058-4cf7-bdf2-0d3933398d72
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 505.0
+  source: to(P,{mW}) =
+- id: bfdaedff-f41e-578d-83f6-8491c0c9a28f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 524.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Увеличьте R до 2 кОм и сравните ток диода. Модель не'
+  - runs:
+    - text: учитывает нагрев и паразитное сопротивление.

@@ -1,0 +1,7 @@
+"""Resource ceilings specific to the file format."""
+
+MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_REGIONS = 10_000
+MAX_YAML_DEPTH = 8
+MAX_YAML_NODES = 1_000_000
+MAX_RESULT_UNIT_LENGTH = 1024

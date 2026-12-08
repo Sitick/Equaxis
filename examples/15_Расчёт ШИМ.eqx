@@ -1,0 +1,311 @@
+version: 18
+title: Расчёт ШИМ
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 95924875-4273-5e4a-b920-0f09112dc2df
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 15. Расчёт ШИМ
+- id: dab98b8b-d6fb-5311-a177-4f088c964a42
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Широтно-импульсное управление резистивной нагрузкой. Идеальный
+  - runs:
+    - text: ключ, без потерь.
+- id: d04bd065-e879-511a-b2a3-559affbb4417
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 51.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: E — напряжение питания.
+- id: ab625ee6-ccf1-4fea-9e00-d017128a55ea
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 61.0
+  source: E := 24{V}
+- id: 207d6747-f111-5816-afa4-b880227addcc
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 80.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: R — сопротивление нагрузки.
+- id: 60616825-d71f-4801-a912-19d7ff07181b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 90.0
+  source: R := 12{ohm}
+- id: 44dcd608-cd33-56e3-bfad-1bafca571fac
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 109.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: f — частота ШИМ.
+- id: d06daff1-c84e-4770-9481-5db94b9037d8
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 119.0
+  source: f := 1{kHz}
+- id: c0f682ac-8ba6-576c-93f5-52db8b63596c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 138.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: D — коэффициент заполнения от 0 до 1 (35%).
+- id: 2c3c3767-54f3-4bd1-9652-0524a953b090
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 148.0
+  source: D := 0.35
+- id: 3f00acd6-6319-50f9-8e80-601ee981e5cc
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 167.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'T — период ШИМ: 1 мс.'
+- id: 6b95b416-ae6f-4844-8dd6-c06665106b4b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 177.0
+  source: T := 1/f =
+- id: 6dc8da1d-8cc5-5385-85ed-1f4e175c6db8
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 202.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Ton — длительность включения: 350 мкс.'
+- id: f99da2d5-0ed6-4c57-a367-c8c6e7fcbbf7
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 212.0
+  source: Ton := D*T =
+- id: 32e79844-c103-50f1-92d7-1e2eb10e2728
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 231.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Ion — ток во включённом состоянии: 2 А.'
+- id: f1e565b4-5bf7-4fca-a4d4-024ff37bf119
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 241.0
+  source: Ion := E/R =
+- id: 72559501-6934-5fc6-b41c-7870587e3838
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 15. Расчёт ШИМ — продолжение
+- id: f156b3cd-38bf-5ad2-9ba7-ea249210a9e0
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Средний ток нагрузки: 0,7 А.'
+- id: 426f9799-3029-4db9-a6b2-788564e9f491
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: Iavg := D*Ion =
+- id: e470edba-45f9-5560-8017-ed5aa2daa0a1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Действующее значение тока: около 1,183 А.'
+- id: 6bfc0341-fa1f-4366-a5c6-02edd96e0a4d
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: Irms := sqrt(D)*Ion =
+- id: 7618bcb0-6abe-5300-9fcb-9c113e2a552e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 395.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Средняя мощность резистивной нагрузки: 16,8 Вт.'
+- id: 61cbdb4b-f7a6-40ea-add2-43f8f5315410
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 405.0
+  source: Pavg := D*E*Ion =
+- id: 45dcbeb0-1e79-5936-9b59-764333883e22
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 424.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор коэффициентов заполнения от 0 до 1 с шагом 0,01.
+- id: 7ada12ec-22e2-4843-b486-d099a85a2eff
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 434.0
+  source: Dv := 0..1,0.01
+- id: 2b69f8c8-c767-5f50-b632-dfd1666ec67f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 453.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Функция средней мощности от коэффициента заполнения.
+- id: 776e4fdb-a70b-4e03-9675-9c65897c9358
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 463.0
+  source: P(d) := d*E*Ion
+- id: 70637f7d-347b-5f2f-a428-b9f26fad3912
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 482.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор средней мощности для графика.
+- id: a6277479-2eb8-4112-a82b-b76fc21a7003
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 492.0
+  source: Pv := vectorize(P(Dv))
+- id: 4ea87ba2-bdd2-550f-aa55-93998492c186
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 614.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 15. Расчёт ШИМ — продолжение
+- id: e44e8584-0ec0-5d97-9079-3748a4c1eeb2
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 628.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График зависимости средней мощности от заполнения.
+- id: d4731674-8b1a-43fe-9a2a-e4ed3d0d50c0
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 638.0
+  series:
+    curves:
+    - x_variable: Dv
+      y_variable: Pv
+      id: c01948f8-9890-4ff6-9dd0-27fd50332931
+      label: P(d)
+    x_unit: null
+    y_unit: W
+    legend: true
+  width_mm: 155
+  height_mm: 110
+  title: Средняя мощность нагрузки
+  x_label: Коэффициент заполнения
+  y_label: ''
+- id: 38531a32-1b48-517b-8977-92591621ece1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 756.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените D: средняя мощность линейна по D, действующий'
+  - runs:
+    - text: ток пропорционален √D.

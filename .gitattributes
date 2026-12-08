@@ -1,0 +1,2 @@
+# Keep the checked-in bytes consistent across build hosts.
+* -text

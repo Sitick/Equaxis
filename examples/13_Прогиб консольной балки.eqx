@@ -1,0 +1,313 @@
+version: 18
+title: Прогиб консольной балки
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 62ffbe6a-ee04-51db-a2f2-e19607966984
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 13. Прогиб консольной балки
+- id: f008d8ec-4b5e-5012-b759-b891312a898a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Консольная балка прямоугольного сечения, сила на свободном конце.
+  - runs:
+    - text: Линейная модель Эйлера–Бернулли.
+- id: e606ff35-7f5c-5afd-934b-1fca810d0132
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 51.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Длина балки
+- id: 84377e18-8ae6-4c04-814b-8db268eae314
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 61.0
+  source: L := 500{mm}
+- id: 3e007d1a-24d0-578b-85f5-bb31703fd612
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 80.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: b — ширина прямоугольного сечения.
+- id: 9b74bd74-ad21-43b5-94cc-b0960517ce8e
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 90.0
+  source: b := 10{mm}
+- id: 90aca65e-ac45-5ea2-9d5e-c5733d7d958c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 109.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: h — высота сечения в плоскости изгиба.
+- id: e67719da-a8aa-4e1f-ba2e-b737d0be4ba3
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 119.0
+  source: h := 20{mm}
+- id: aafd4212-439f-50ba-a6ef-b5dc7c7ade2a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 138.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: E — модуль упругости материала.
+- id: 4204ddab-3fbf-4487-bc0a-b15736f43845
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 148.0
+  source: E := 200{GPa}
+- id: 67900f77-2fda-5279-b748-0367c157476b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 167.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: F — поперечная сила на свободном конце.
+- id: fbf72a20-52f4-4f5d-bb4e-ffd9923859d9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 177.0
+  source: F := 100{N}
+- id: 22d6825e-3639-5011-be0a-0741012d51c4
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 196.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: J — осевой момент инерции прямоугольного сечения.
+- id: 53aa1f44-60cb-429b-b7e7-0d559657debb
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 206.0
+  source: J := b*h^3/12 =
+- id: 54d03094-792f-5cc1-9bc2-b0fd2bf9003c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 231.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Максимальный прогиб свободного конца балки.
+- id: cf82e2bd-3b17-4265-9613-030719d9f76c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 241.0
+  source: delta := F*L^3/(3*E*J) =
+- id: 921a0286-5a1c-5956-a6f1-80b12ee33e5f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 13. Прогиб консольной балки — продолжение
+- id: 2a6c28e9-e854-52fe-8d7a-4575e9aba9db
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Прогиб в миллиметрах: 3,125 мм.'
+- id: 71f4a011-008f-44c2-a4db-0dbaa654ef45
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: to(delta,{mm}) =
+- id: 9af798db-1310-5b2e-a90a-5b854840f03b
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Максимальное нормальное напряжение у заделки.
+- id: b97f7fa0-cbb9-45a7-b909-89050bddb4f7
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: sigma := F*L*h/(2*J) =
+- id: 72758982-a159-519a-8dfc-6c4395e24d0e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 395.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Напряжение в мегапаскалях: 75 МПа.'
+- id: b6740efc-4e79-4728-b751-2665f1076a9f
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 405.0
+  source: to(sigma,{MPa}) =
+- id: 73a94da3-fefc-5b9e-821f-d0eaff44a075
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 424.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Координата вдоль балки от заделки: 0–500 мм, шаг 5 мм.'
+- id: 8d77948a-efe0-45fc-90a4-0348cb55d308
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 434.0
+  source: X := (0..500,5){mm}
+- id: be65d680-938f-56dc-96b5-4e4e1f6c381a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 453.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: w(x) — модуль прогиба в сечении на расстоянии x от заделки.
+- id: 5de0060e-c261-47ee-b4cb-0180c069cc4b
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 463.0
+  source: w(x) := F*x^2*(3*L-x)/(6*E*J)
+- id: 0a807fc5-a158-517b-a506-840edef342dd
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 488.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор прогибов в каждой точке X.
+- id: ec67a01d-000e-4723-97da-2fe2c5f0c12a
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 498.0
+  source: W := vectorize(w(X))
+- id: 400e4cfd-0de0-5e89-9f97-9123c19b525e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 614.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 13. Прогиб консольной балки — продолжение
+- id: 802a2ca7-4469-5b7c-ae04-98520866ec48
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 628.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'График прогиба: ноль у заделки, максимум на свободном конце.'
+- id: c94c452a-6d89-43dd-8b03-6cd0fbae18de
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 638.0
+  series:
+    curves:
+    - x_variable: X
+      y_variable: W
+      id: 0bb4ce60-db46-4b6f-b74a-a51fb2ec24a8
+      label: w(x)
+    x_unit: mm
+    y_unit: mm
+    legend: true
+  width_mm: 155
+  height_mm: 100
+  title: Прогиб по длине балки
+  x_label: ''
+  y_label: ''
+- id: 727c88ca-c4ba-5731-9eec-8161909b90ab
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 746.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените h: прогиб обратно пропорционален h³,'
+  - runs:
+    - text: напряжение — h². При изменении L обновите диапазон X. Это не
+  - runs:
+    - text: проверка прочности конструкции.

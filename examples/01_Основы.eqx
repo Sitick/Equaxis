@@ -1,0 +1,210 @@
+version: 18
+title: Основы
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 845725d3-4799-5788-9a8d-2450f7f11077
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 01. Основы
+- id: 2c6584b8-5901-5861-b66c-5a3c575dcde3
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Переменные, арифметика, точные дроби и логические выражения.
+- id: a815e660-0762-54fe-bf87-51fb914addaa
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Первое исходное число a. Оператор := задаёт переменную.
+- id: 227bffef-7ed7-43d7-86a5-c7f12b6ede21
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: a := 5
+- id: 8d29f3d7-b0c9-59c3-884a-2b0fa6e60f7a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Второе исходное число b.
+- id: 4048ba3b-9a98-44fb-bb24-987deda073db
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: b := 3
+- id: 1099de6c-8f55-5cf7-b2c1-8987c60e94dd
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 102.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Выражение со степенью и умножением. Знак = выводит результат (31).
+- id: 34e4e56a-fb06-4481-a257-76d4735501ee
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 112.0
+  source: S := a^2 + 2*b =
+- id: b325f6eb-690c-59c5-aae3-bd291328b31e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 131.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Сумма двух точных дробей.
+- id: 8b90a4f3-2671-49c4-a8e0-f16b2b35a5a9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 141.0
+  source: q := 1/7 + 2/7
+- id: 5d440a50-bf56-5a1a-b019-ba0c857804e0
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 163.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Символьный вывод через стрелку: 3/7.'
+- id: e765e883-47e2-4729-b8ef-71299bd3ce04
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 176.0
+  source: q ->
+- id: 8b65be64-b435-5626-821b-d8de7d2adcab
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 195.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Квадратный корень из дроби: 1,5.'
+- id: b2e31d81-dd4b-4a4f-8216-8787e8c88677
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 205.0
+  source: r := sqrt(9/4) =
+- id: cc686612-a519-54b4-9228-92b2447362ad
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 230.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Сравнение: a больше b.'
+- id: f684b3d3-21b9-4dbf-82a8-6833caf7c616
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 240.0
+  source: (a > b) =
+- id: b9cab866-712c-5f6e-8c55-b2d29a31954c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 01. Основы — продолжение
+- id: 329017b6-83b5-5d96-9146-57654e7fb5c1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Константа π через const(pi). Длина окружности радиуса b.
+- id: 10a6906a-047e-4965-af6c-6e1328b7a3ac
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: const(pi)*2*b =
+- id: 89da33d6-1d99-58c2-8599-7a464e024f3e
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Десятичные литералы точны: 0,1 + 0,2 равно 0,3.'
+- id: 983fc0af-7664-4f84-841d-6077c7cd3edd
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: (0.1 + 0.2) == 0.3 =
+- id: ae6ef3e5-3add-5d9e-8549-43379d16db97
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 389.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените a на 8: результат S должен стать 70.'

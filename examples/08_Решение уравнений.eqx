@@ -1,0 +1,167 @@
+version: 18
+title: Решение уравнений
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: bf4ca7b3-fe58-5467-8d18-5bc21fc67add
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 08. Решение уравнений
+- id: 3ae92745-d229-50a0-98ce-db2cb8a07035
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Точные корни через solve и численный поиск корня через nsolve.
+- id: 52b95ea5-645b-588e-8e34-2f93b7cc3fea
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 43.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Квадратное уравнение: действительные корни 2 и 3.'
+- id: 6f404285-7764-4a12-a7ca-982efbfc4ba3
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: solve(x^2-5*x+6==0,x) ->
+- id: dd44cab6-7980-5f9f-b49c-fa3fb01ce1c6
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 86.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Комплексная область поиска: корни ±2i.'
+- id: 69196214-f2c7-49bc-bacb-8e4370034903
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 99.0
+  source: solve(x^2+4==0,x,complex) ->
+- id: d169dd47-204b-516f-b459-153d919e4f7c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 134.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Численное решение с начальным приближением 0,5: около 0,739085.'
+- id: 84afbe1b-f711-45a6-afdd-2d7c67dd00aa
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 144.0
+  source: nsolve(cos(x)==x,x,0.5) =
+- id: 23499d99-b46b-5a21-a0f6-11acf02d0a89
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 169.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Численный поиск на интервале [0; 1]: около 0,567143.'
+- id: 08600b24-edaf-4b7f-830c-2efbdcc84061
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 179.0
+  source: nsolve(exp(-x)==x,x,0,1) =
+- id: 59ffd0a6-02c4-5c72-b785-8276ac2e58ff
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 204.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Начальное приближение 3 приводит к положительному корню 4.
+- id: 0e7c2d5b-09da-45c2-ad5a-e202b7ca7dc8
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 214.0
+  source: nsolve(x^2==16,x,3) =
+- id: 8c370811-e34a-502d-8082-576ec3436416
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 239.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Размерное уравнение движения: t = 0,75 с.'
+- id: 0856e5b6-0c73-4da3-a6ad-00bdc2448aa9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 249.0
+  source: solve(2{m/s}*t==150{cm},t{s}) ->
+- id: c6f8e039-1ca1-5118-8069-e5bf8b4a1f3c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 08. Решение уравнений — продолжение
+- id: 5225d476-2c4f-541b-b699-8352170e7ccb
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените начальное приближение 3 на −3 и получите'
+  - runs:
+    - text: отрицательный корень.

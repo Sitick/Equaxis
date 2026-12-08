@@ -1,0 +1,166 @@
+version: 18
+title: Системы уравнений
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: b528563e-434c-5df4-97c4-1dbccf9a1849
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 09. Системы уравнений
+- id: 448e1d8d-1475-5981-9a90-f2c0451515d1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Системы с несколькими неизвестными: точные и численные решения.'
+- id: 0d92a752-249f-5b57-aa35-fcba1f12e8ac
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Линейная система. Решение: x = 3, y = 2.'
+- id: cc734440-107b-4b05-87d1-e2f0d8bff3aa
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: solve([3*x+y==11,x-y==1],[x,y]) ->
+- id: bdbe1317-7dd8-558c-99ed-a96b7401b6ff
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 102.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Нелинейная система: четыре решения. Каждый столбец — одна пара x,'
+  - runs:
+    - text: y.
+- id: ffaf3bd6-18f6-4f19-be69-171ae9728729
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 119.0
+  source: solve([x^2+y^2==13,x*y==6],[x,y]) ->
+- id: e7a25ec3-115d-576a-a123-915dcbd27543
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 174.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Численный поиск с начальным вектором (5; 2): корень (4; 3).'
+- id: 14c57e77-cccc-4702-9244-011311518346
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 184.0
+  source: nsolve([x^2+y^2==25,x+y==7],[x,y],[5,2]) =
+- id: 4d196785-7005-5d3d-8ba5-71ca45d019d1
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 09. Системы уравнений — продолжение
+- id: 033f0fae-6f10-51fe-82c9-10dc9049f103
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Размерная система по напряжению и мощности. Начальные значения
+  - runs:
+    - text: заданы в А и Ом.
+- id: a1b50c10-7dea-4187-84c9-b44f8f803d4c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 348.0
+  source: S := nsolve([I*R==24{V},I^2*R==36{W}],[I,R],[2{A},10{ohm}])
+- id: c973b099-a8d8-5da1-bc31-79a2f7258454
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 395.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Результат: I ≈ 1500 мА, R ≈ 16 Ом. Единицы ячеек различаются.'
+- id: 6a185a4d-feaa-48ab-a874-2e504be0d282
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 408.0
+  source: S =
+  display:
+    result_unit: null
+    inherit: true
+    cell_units:
+    - row: 0
+      col: 0
+      unit: mA
+    - row: 1
+      col: 0
+      unit: ohm
+- id: 9bb765f2-7471-5d4a-96ff-948e211f9aa4
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 447.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Поменяйте порядок неизвестных и начальных значений'
+  - runs:
+    - text: согласованно. Попробуйте структурное отображение решателя.

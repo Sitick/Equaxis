@@ -1,0 +1,279 @@
+version: 18
+title: Обработка измерений
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 0b98b367-88a4-55b5-8e05-64bcdfa832da
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 14. Обработка измерений
+- id: 38eef067-2db7-5f2f-a2f3-93bd0d9f8936
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Статистическая обработка пяти измерений напряжения.
+- id: c5859390-8516-55fc-b66d-821d29a30240
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Индексы измерений в векторе начинаются с нуля.
+- id: c75e95ba-d609-48eb-ae21-dbc6e8f2b1c9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: ORIGIN := 0
+- id: fd66ad60-a259-577d-81ae-045d06eb33c8
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: M — пять измеренных значений напряжения.
+- id: fdebe988-34f0-4358-80d7-d8bbfa85bae5
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: M := [4.98,4.99,5,5.01,5.02]{V}
+- id: f13b96de-3b38-5c81-83d7-5a3830a5e0cf
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 134.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: N — количество измерений (5).
+- id: 1e3d3036-192e-430c-9180-ab52574d95e9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 144.0
+  source: N := 5
+- id: 104f55e3-c59a-5bc1-9eba-243043d7c6d2
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 163.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Среднее арифметическое: 5 В.'
+- id: be22256a-e055-4cfe-854f-3e86b173bed6
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 173.0
+  source: avg := (M[0]+M[1]+M[2]+M[3]+M[4])/N =
+- id: df4a2676-fe7a-53fa-b381-d19f04171a79
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 201.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Вектор отклонений каждого измерения от среднего.
+- id: ad43e4c7-a64a-4690-b07e-ad4a5dad3d3d
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 211.0
+  source: d := M-avg
+- id: 1190f3a6-2317-5f6d-9e8f-6dbc9eccdbbf
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 230.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Выборочное стандартное отклонение с делителем N − 1.
+- id: 725eb3d6-6336-4e56-88b2-245a73ca2626
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 240.0
+  source: s0 := sqrt((d[0]^2+d[1]^2+d[2]^2+d[3]^2+d[4]^2)/(N-1)) =
+- id: b6925eb8-aca0-5673-b482-ae3ee8674547
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 14. Обработка измерений — продолжение
+- id: 96b01d6c-7b4b-528c-957c-b6d69bc37202
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Стандартное отклонение в мВ: около 15,811 мВ.'
+- id: 4fb54491-f75b-4091-a641-622a5bd58f7a
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: to(s0,{mV}) =
+- id: 2121665e-c2fb-59ee-8038-3e24919037c3
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Стандартная ошибка среднего: s0 / √N.'
+- id: 34d5b601-df97-46f1-bf2f-000667bc70a9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: se := s0/sqrt(N) =
+- id: 70d8cce7-e705-58fe-a5c5-79b196a90ded
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 398.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Стандартная ошибка в мВ: около 7,071 мВ.'
+- id: 90298426-16c6-4ab0-bbb0-6935282d1f6c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 408.0
+  source: to(se,{mV}) =
+- id: ae242c6f-d13f-5c4a-87d8-7b06c0d1cac2
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 427.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Порядковые номера измерений для графика.
+- id: d446f22e-510f-49e7-b709-1dd3bbb68227
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 437.0
+  source: K := 1..5
+- id: badd6f47-3730-522a-8eac-4debbb8ded80
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 456.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Отклонения от среднего (дополнительный вектор).
+- id: 2e537bcf-4757-4f32-b83a-37e91f689f46
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 466.0
+  source: D := M-avg
+- id: d9ba3ff1-62a5-5a53-8995-b16aca0ef3df
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 614.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 14. Обработка измерений — продолжение
+- id: b3ffcca1-4527-5010-b167-388bcb224b25
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 628.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: График измеренного напряжения по порядковому номеру.
+- id: 59840452-171c-49de-ac01-30e79b03a2ad
+  type: plot
+  position:
+    x_mm: 20.0
+    y_mm: 638.0
+  series:
+    curves:
+    - x_variable: K
+      y_variable: M
+      id: 19357bb7-99bb-4bb8-a5b6-a7c4be806e3c
+      label: Измерения
+    x_unit: null
+    y_unit: V
+    legend: true
+  width_mm: 155
+  height_mm: 100
+  title: Измеренное напряжение
+  x_label: Номер измерения
+  y_label: ''
+- id: d591f45d-a344-582b-b903-6fbe2b09ddfc
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 746.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените одно из пяти измерений. Стандартная ошибка не'
+  - runs:
+    - text: учитывает систематическую погрешность прибора.

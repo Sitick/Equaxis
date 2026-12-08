@@ -1,0 +1,242 @@
+version: 18
+title: Математический анализ
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: .
+    number_format: auto
+    compact_complex: false
+    unit_mode: derived
+    auto_prefixes: false
+  text_defaults:
+    family: Sans Serif
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: auto
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: A4
+    width_mm: 210
+    height_mm: 297
+    orientation: portrait
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: 9770e687-75e7-5be3-b366-18a216d0e79a
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 20.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 07. Математический анализ
+- id: 8477390e-7185-59e4-8a11-a88e7d0ab21d
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 30.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Производные, интегралы, пределы, суммы и разложения в ряд.
+- id: 94f6ab20-f2d9-5716-be39-44d0a1328bc6
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 44.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Производная многочлена по x: 3x² − 2.'
+- id: 44de3d2c-b1c5-4a9d-94e0-16096566e7f9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 54.0
+  source: diff(x^3-2*x,x) ->
+- id: 3583d89b-bb09-57a0-b99b-2354da6638a5
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 73.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Значение производной в точке x = 2: 10.'
+- id: 964a7c36-ff63-4a4b-89b9-38dc10a92fea
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 83.0
+  source: diffat(x^3-2*x,x,2) =
+- id: aea9f17e-91a4-5208-864c-590acfbce2e6
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 102.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Частная производная по x при фиксированном y.
+- id: 0f41e5cc-224b-44ce-b32a-ca07722d129e
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 112.0
+  source: partial(x^2*y+y^3,x) ->
+- id: 41c51fad-259b-52b0-943c-bca48432da0d
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 131.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Первообразная x² (с точностью до константы).
+- id: 138b31af-2d18-4142-879c-31eaf1db99e9
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 141.0
+  source: integrate(x^2,x) ->
+- id: dfae44d9-17da-5da4-b467-bf9cfec8f59d
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 166.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Определённый интеграл на [0; 3]: 9.'
+- id: 7dbbe9e6-17cd-4e45-a511-44c3601f7f3c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 176.0
+  source: integrate(x^2,x,0,3) =
+- id: 0f3cd223-0702-566c-b1bd-1300ef188486
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 201.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Двусторонний предел при x → 0: 1.'
+- id: 223a75e4-5807-4eae-99cd-5cb6afe58650
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 211.0
+  source: lim(sin(x)/x,x,0) ->
+- id: 38ee502c-edec-52ba-85c1-8d867f33ce4c
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 236.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Сумма квадратов целых чисел от 1 до 5: 55.'
+- id: a3f8f180-8e51-49aa-bedc-bbeb40be9426
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 246.0
+  source: sum_range(k^2,k,1,5) =
+- id: 48267d9d-98df-504a-9627-470d59d2cd26
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 317.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 07. Математический анализ — продолжение
+- id: 7f3011f1-26dd-5204-a822-0e2bfc18b57f
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 331.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Произведение целых чисел от 1 до 5: 120.'
+- id: 93253383-e6e2-4b8f-be16-5fe7ebb60e2c
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 341.0
+  source: prod_range(k,k,1,5) =
+- id: 956b765f-77b2-56e4-8608-1eb8c61f23fb
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 360.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Многочлен Тейлора exp(x) около нуля до степени 4.
+- id: cc99214b-5ac2-4204-b717-866111067fc0
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 370.0
+  source: exp(x) -> taylor(x,0,4)
+- id: 12c3c53c-43f0-5718-97e8-b476581533b5
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 389.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Ряд синуса около нуля с остаточным членом.
+- id: babc0c93-e312-41a7-92fd-48ca47c2b006
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 399.0
+  source: sin(x) -> series(x,0,5)
+- id: 34d70a9d-a5ee-5332-acda-b0a78d7035f2
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 418.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: Определённый интеграл exp(−t⁴) на [0; 1].
+- id: 69bc6321-f45c-4bac-a508-297e763e7412
+  type: math
+  position:
+    x_mm: 20.0
+    y_mm: 428.0
+  source: integrate(exp(-t^4),t,0,1) =
+- id: 95e91f46-3554-5395-a67b-82a5313cccd7
+  type: text
+  position:
+    x_mm: 20.0
+    y_mm: 453.0
+  width_mm: 170.0
+  paragraphs:
+  - runs:
+    - text: 'Попробуйте: Измените степень разложения Тейлора или точку'
+  - runs:
+    - text: вычисления производной.

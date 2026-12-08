@@ -1,0 +1,962 @@
+"""Lightweight formula items; one shared editor is owned by the application."""
+
+from math import isclose
+from time import monotonic
+
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QTransform, QKeySequence
+from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView, QWidget, QGraphicsProxyWidget
+
+from equaxis.engine import EngineError
+from equaxis.math_editor.cursor_layout import CursorGeometry
+from equaxis.math_editor.layout import LayoutBox, layout_editable, layout_result, region_at, result_matrix_cell_at
+from equaxis.math_editor.model import solver_address
+from equaxis.math_editor.renderer import paint_layout, paint_diagnostic
+
+from .model import Worksheet
+from .regions import MathRegion
+from .plot import PlotRegion
+from .plot_item import VectorPlotItem
+from .regions import Position
+from .settings import GridSettings, MAX_COORDINATE_MM
+from .geometry import DISPLAY_UNITS_PER_MM, MIN_ZOOM, MAX_ZOOM, snap_position, validate_zoom, visible_grid
+from .calculation import RegionResult, ResultPhase
+from .order import calculation_order
+from .text import TextRegion
+from .text_item import TextItem
+from .page_overlay import PageOverlay
+
+MM_PER_UNIT = 1 / DISPLAY_UNITS_PER_MM
+
+
+def formula_font() -> QFont:
+    font = QFont("Cambria Math")
+    font.setPixelSize(22)
+    return font
+
+
+class FormulaItem(QGraphicsItem):
+    def __init__(self, region: MathRegion, view: QGraphicsView, box: LayoutBox | None = None, *,
+                 paper: bool = False) -> None:
+        super().__init__()
+        self.view = view
+        self.paper = paper
+        self.region = region
+        self.box = None
+        self.source_diagnostic = None
+        self.calculation = RegionResult(region.id)
+        self.result_box = None
+        self.result_origin = QPointF()
+        self.set_region(region, box)
+
+    def set_region(self, region: MathRegion, box: LayoutBox | None = None) -> None:
+        self.prepareGeometryChange()
+        if box is not None:
+            self.box = box
+            self.source_diagnostic = None
+        elif (self.box is None or region.source != self.region.source or region.draft != self.region.draft
+              or region.structured_solvers != self.region.structured_solvers):
+            try:
+                self.box = layout_editable(region.tree, formula_font())
+                self.source_diagnostic = None
+            except EngineError as error:
+                self.box = None
+                self.source_diagnostic = error.diagnostic
+        self.region = region
+        self.result_origin = self._result_origin()
+        self.setPos(region.position.x_mm, region.position.y_mm)
+        self.setToolTip(f"{region.source or 'Незавершённая формула'}\n{self.issue or 'Двойной щелчок: редактировать'}")
+        self.update()
+
+    @property
+    def issue(self) -> str:
+        return self.source_diagnostic.message if self.source_diagnostic else ""
+
+    def _issue_font(self) -> QFont:
+        font = self.view.font()
+        font.setPixelSize(14)
+        return font
+
+    def boundingRect(self) -> QRectF:
+        if self.box is None:
+            if self.paper:
+                metrics = QFontMetricsF(self._issue_font())
+                return QRectF(0, 0, (metrics.horizontalAdvance(self.issue) + 4) * MM_PER_UNIT,
+                              metrics.height() * MM_PER_UNIT)
+            return QRectF(0, 0, 80, 10)
+        source = QRectF(0, 0, self.box.width * MM_PER_UNIT, self.box.height * MM_PER_UNIT)
+        return source.united(self.result_rect())
+
+    def result_rect(self) -> QRectF:
+        if self.result_box is None:
+            return QRectF()
+        return QRectF(self.result_origin * MM_PER_UNIT,
+                      QPointF(self.result_origin.x() + self.result_box.width,
+                              self.result_origin.y() + self.result_box.height) * MM_PER_UNIT)
+
+    def result_cell_at(self, scene_position: QPointF) -> int | None:
+        if self.result_box is None or self.calculation.phase != ResultPhase.SUCCESS:
+            return None
+        point = self.mapFromScene(scene_position) / MM_PER_UNIT - self.result_origin
+        return result_matrix_cell_at(self.result_box, point)
+
+    def solver_at(self, scene_position: QPointF):
+        if self.box is None:
+            return None
+        point = self.mapFromScene(scene_position) / MM_PER_UNIT
+        if not self.box.rect.contains(point):
+            return None
+        tree = self.region.tree
+        geometry = CursorGeometry(tree, self.box)
+        address = solver_address(tree, geometry.hit_test(point).address)
+        if address is not None and geometry.region(address).contains(point):
+            return address
+        return None
+
+    def _result_origin(self) -> QPointF:
+        if self.box is not None and self.result_box is not None:
+            return QPointF(self.box.width + 8, self.box.baseline - self.result_box.baseline)
+        return QPointF()
+
+    def set_calculation(self, record: RegionResult) -> None:
+        previous = self.calculation
+        symbolic = self.region.symbolic_result
+        if self.region.draft is None:
+            symbolic_output = symbolic is not None
+            source_output = symbolic_output or self.region.source.rstrip().endswith("=")
+        else:
+            kind = getattr(self.region.draft, "kind", None)
+            symbolic_output = kind == "symbolic_result"
+            source_output = kind in ("result", "symbolic_result")
+        visible_result = (source_output and record.show_result and record.presentation is not None
+                          and record.presentation.text is not None
+                          and symbolic_output == (record.presentation.symbolic is not None))
+        if visible_result and symbolic is not None and record.phase in (ResultPhase.STALE, ResultPhase.RUNNING):
+            visible_result = symbolic.transformation is None and not record.presentation.symbolic.transformed
+        origin = self._result_origin()
+        if record == previous and self.result_origin == origin and (self.result_box is not None) == visible_result:
+            return
+        self.prepareGeometryChange()
+        self.calculation = record
+        if record.presentation != previous.presentation or record.show_result != previous.show_result or (self.result_box is not None) != visible_result:
+            self.result_box = (layout_result(record.presentation, formula_font(), None if self.paper else self.view)
+                if visible_result else None)
+        self.result_origin = self._result_origin()
+        phase = {ResultPhase.NOT_CALCULATED: "Не вычислено", ResultPhase.RUNNING: "Вычисляется",
+                 ResultPhase.SUCCESS: "Вычислено", ResultPhase.ERROR: "Ошибка", ResultPhase.INCOMPLETE: "Незавершённое выражение",
+                 ResultPhase.STALE: "Устаревший результат — F9 для пересчёта"}[record.phase]
+        diagnostic = record.presentation.diagnostic or record.presentation.unit_issue if record.presentation else None
+        detail = diagnostic.message if diagnostic else record.presentation.missing_elements_text if record.presentation else ""
+        if visible_result and record.presentation.symbolic_notice:
+            detail = "\n".join(filter(None, (detail, record.presentation.symbolic_notice)))
+        if visible_result and record.presentation.approximate:
+            notice = "Результат содержит приближённые значения, в том числе из предыдущих формул."
+            detail = f"{detail}\n{notice}" if detail else notice
+        self.setToolTip(f"{self.region.source or 'Черновик'}\n{phase}" + (f"\n{detail}" if detail else ""))
+        self.update()
+
+    def paint(self, painter: QPainter, option, widget: QWidget | None = None) -> None:
+        color = self.view.palette().color(QPalette.ColorRole.Text)
+        if self.box is None:
+            painter.save()
+            painter.scale(MM_PER_UNIT, MM_PER_UNIT)
+            painter.setFont(self._issue_font())
+            painter.setPen(color)
+            bounds = self.boundingRect()
+            rect = QRectF(2, 0, bounds.width() / MM_PER_UNIT - 4, bounds.height() / MM_PER_UNIT)
+            message = (self.issue if self.paper else
+                       painter.fontMetrics().elidedText(self.issue, Qt.TextElideMode.ElideRight, int(rect.width())))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, message)
+            painter.restore()
+            return
+        painter.save()
+        painter.scale(MM_PER_UNIT, MM_PER_UNIT)
+        source_visible = self.paper or self.view.active_id != self.region.id
+        if source_visible:
+            paint_layout(painter, self.box, QPointF(), color, placeholders=not self.paper)
+        record = self.calculation
+        if self.result_box is not None:
+            result_color = (self.view.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+                            if record.phase in (ResultPhase.STALE, ResultPhase.RUNNING) else color)
+            paint_layout(painter, self.result_box, self.result_origin, result_color)
+        if not self.paper and source_visible and record.phase == ResultPhase.ERROR and record.address is not None:
+            if (rect := region_at(self.box, record.address)) is not None:
+                paint_diagnostic(painter, QLineF(rect.left(), rect.bottom() - 0.8, rect.right(), rect.bottom() - 0.8), self.view.palette())
+        painter.restore()
+
+class WorksheetView(QGraphicsView):
+    resize_started = Signal(str)
+    resize_previewed = Signal(float, float, bool)
+    resize_finished = Signal()
+    results_applied = Signal()
+    region_chosen = Signal(str)
+    region_toggled = Signal(str)
+    prepare_gesture = Signal()
+    move_started = Signal()
+    move_previewed = Signal(float, float, bool)
+    move_finished = Signal()
+    gesture_cancelled = Signal()
+    marquee_started = Signal(bool)
+    marquee_previewed = Signal(object)
+    marquee_finished = Signal()
+    edit_requested = Signal(str, object)
+    result_unit_requested = Signal(str)
+    result_cell_unit_requested = Signal(str, int)
+    insertion_requested = Signal(object, bool)
+    first_key = Signal(object)
+    text_committed = Signal(str)
+    escape_requested = Signal()
+    viewport_changed = Signal()
+    zoom_changed = Signal(float)
+    pointer_changed = Signal(object, object)
+    navigation_issue = Signal(str)
+
+    def __init__(self, document: Worksheet, parent: QWidget | None = None, *, plot_antialias=True) -> None:
+        super().__init__(parent)
+        self._ready = False
+        self._navigating = False
+        self._zoom = 1.0
+        self._pan_point: QPointF | None = None
+        self._plot_pan: tuple[VectorPlotItem, QPointF] | None = None
+        self._hovered_plot: VectorPlotItem | None = None
+        self.plot_antialias = plot_antialias
+        self._scroll_remainder = QPointF()
+        self.active_id: str | None = None
+        self.selected_id: str | None = None
+        self.selected_ids: tuple[str, ...] = ()
+        self.insertion: Position | None = None
+        self.insertion_bypass = False
+        self._press_point: QPointF | None = None
+        self._press_scene: QPointF | None = None
+        self._drag_point: QPointF | None = None
+        self._press_region: str | None = None
+        self._press_modifiers = Qt.KeyboardModifier.NoModifier
+        self._gesture: str | None = None
+        self._collapse_on_release = False
+        self.rubber_band: QRectF | None = None
+        self.show_calculation_order = False
+        self.order_numbers = {}
+        self.applying_results = False
+        self._result_generation = 0
+        self._order_signature = None
+        self._document = document
+        self.page_overlay = PageOverlay(document.pages)
+        self.grid = document.grid
+        self.setAccessibleName("Расчётный лист")
+        self.setScene(QGraphicsScene(self))
+        self.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Base))
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setTransformationAnchor(self.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(self.ViewportAnchor.NoAnchor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
+        self.setTransform(QTransform.fromScale(DISPLAY_UNITS_PER_MM, DISPLAY_UNITS_PER_MM))
+        self.items_by_id: dict[str, FormulaItem | TextItem | VectorPlotItem] = {}
+        self.setSceneRect(-100, -100, 410, 497)
+        self.set_document(document)
+        self._ready = True
+        self.home()
+
+    @property
+    def zoom(self) -> float:
+        return self._zoom
+
+    def document_point(self, viewport_point: QPointF) -> QPointF:
+        return self.viewportTransform().inverted()[0].map(viewport_point)
+
+    def _center(self) -> QPointF:
+        return self.document_point(QPointF(self.viewport().width() / 2, self.viewport().height() / 2))
+
+    def _set_working_rect(self, rect: QRectF) -> None:
+        limit = QRectF(-MAX_COORDINATE_MM, -MAX_COORDINATE_MM, 2 * MAX_COORDINATE_MM, 2 * MAX_COORDINATE_MM)
+        bounded = rect.intersected(limit)
+        if bounded == self.sceneRect():
+            return
+        center = self._center()
+        guard = self._navigating
+        self._navigating = True
+        try:
+            self.setSceneRect(bounded)
+            self.centerOn(center)
+        finally:
+            self._navigating = guard
+
+    def ensure_working_area(self) -> None:
+        if not self._ready or self._navigating:
+            return
+        visible = self.mapToScene(self.viewport().rect()).boundingRect()
+        margin = max(100.0, visible.width(), visible.height())
+        inner = self.sceneRect().adjusted(margin, margin, -margin, -margin)
+        if not inner.contains(visible):
+            self._set_working_rect(self.sceneRect().united(visible.adjusted(-3 * margin, -3 * margin,
+                                                                          3 * margin, 3 * margin)))
+
+    def set_grid(self, settings: GridSettings) -> None:
+        if self.grid != settings:
+            self.grid = settings
+            self.viewport().update()
+
+    def set_document(self, document: Worksheet, *, active_box: LayoutBox | None = None) -> None:
+        page_changed = document.pages != self._document.pages
+        self.page_overlay.set_pages(document.pages)
+        if page_changed:
+            self.viewport().update()
+        if page_changed and document.regions is self._document.regions:
+            self._document = document
+            self.set_grid(document.grid)
+            if self.show_calculation_order:
+                self._update_order()
+            return
+        self._document = document
+        identifiers = {r.id for r in document.regions}
+        for identifier in self.items_by_id.keys() - identifiers:
+            self._remove_region_item(identifier)
+        for index, region in enumerate(document.regions):
+            previous = self.items_by_id.get(region.id)
+            if previous is not None and type(previous.region) is not type(region):
+                self._remove_region_item(region.id)
+            if region.id in self.items_by_id:
+                item = self.items_by_id[region.id]
+                if item.region != region:
+                    damage = self._region_damage(item)
+                    item.set_region(region, active_box if region.id == self.active_id else None)
+                    self.viewport().update(damage.united(self._region_damage(item)))
+            else:
+                if isinstance(region, PlotRegion):
+                    item = VectorPlotItem(region, self)
+                else:
+                    item_type = TextItem if isinstance(region, TextRegion) else FormulaItem
+                    item = item_type(region, self, active_box if region.id == self.active_id else None)
+                self.items_by_id[region.id] = item
+                self.scene().addItem(item)
+                self.viewport().update(self._region_damage(item))
+            item.setZValue(index)
+        self.set_grid(document.grid)
+        bounds = self.scene().itemsBoundingRect().united(QRectF(0, 0, 210, 297)).adjusted(-100, -100, 100, 100)
+        self._set_working_rect(self.sceneRect().united(bounds))
+        self.ensure_working_area()
+        if self.show_calculation_order:
+            self._update_order()
+
+    def _region_damage(self, item):
+        bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
+        # Foreground status, order numbers and selection handles exceed the item bounds.
+        return bounds.adjusted(-24, -16, 10, 10)
+
+    def _remove_region_item(self, identifier):
+        item = self.items_by_id.pop(identifier)
+        damage = self._region_damage(item)
+        if isinstance(item, VectorPlotItem):
+            if self._hovered_plot is item:
+                self._hovered_plot = None
+            if self._plot_pan is not None and self._plot_pan[0] is item:
+                self._plot_pan = None
+                self.viewport().unsetCursor()
+            item.dispose()
+        self.scene().removeItem(item)
+        self.page_overlay.forget(identifier)
+        self.viewport().update(damage)
+
+    def release_plot_items(self):
+        self._result_generation += 1
+        self.applying_results = False
+        for identifier, item in tuple(self.items_by_id.items()):
+            if isinstance(item, VectorPlotItem):
+                self._remove_region_item(identifier)
+
+    def set_calculations(self, records: dict[str, RegionResult], *, keep_plot_preview=False) -> None:
+        self._result_generation += 1
+        generation = self._result_generation
+        pending = []
+        for key, record in records.items():
+            item = self.items_by_id.get(key)
+            if item is not None and (item.calculation != record or
+                                     isinstance(item, VectorPlotItem) and item.previewing and not keep_plot_preview):
+                pending.append((key, record))
+        self.applying_results = bool(pending)
+        iterator = iter(pending)
+
+        def apply_batch():
+            if generation != self._result_generation:
+                return
+            started = monotonic()
+            for key, record in iterator:
+                item = self.items_by_id.get(key)
+                if item is not None:
+                    damage = self._region_damage(item)
+                    if keep_plot_preview and isinstance(item, VectorPlotItem):
+                        item.set_calculation(record, keep_previous=True)
+                    else:
+                        item.set_calculation(record)
+                    self.viewport().update(damage.united(self._region_damage(item)))
+                if monotonic() - started >= 0.006:
+                    QTimer.singleShot(0, self, apply_batch)
+                    return
+            self.applying_results = False
+            self.results_applied.emit()
+        apply_batch()
+
+    def set_order_visible(self, visible: bool) -> None:
+        self.show_calculation_order = visible
+        if visible:
+            self._update_order()
+        self.viewport().update()
+
+    def _update_order(self) -> None:
+        signature = self._document.row_height_mm, tuple((r.id, r.position) for r in self._document.regions)
+        if signature != self._order_signature:
+            self._order_signature = signature
+            self.order_numbers = {r.id: i for i, r in enumerate(calculation_order(self._document.regions, self._document.row_height_mm), 1)}
+            self.viewport().update()
+
+    def set_context(self, selected: str | None, active: str | None, insertion: Position | None,
+                    bypass: bool = False, *, selected_ids: tuple[str, ...] | None = None) -> None:
+        selected_ids = selected_ids if selected_ids is not None else ((selected,) if selected else ())
+        if (selected, active, insertion, selected_ids, bypass) == (
+            self.selected_id, self.active_id, self.insertion, self.selected_ids, self.insertion_bypass,
+        ):
+            return
+        self.selected_id, self.active_id, self.insertion = selected, active, insertion
+        self.selected_ids = selected_ids
+        self.insertion_bypass = bypass
+        self.viewport().update()
+
+    def preview_positions(self, positions: dict[str, Position]) -> None:
+        for identifier, position in positions.items():
+            self.items_by_id[identifier].setPos(position.x_mm, position.y_mm)
+        self.ensure_working_area()
+        self.viewport().update()
+
+    def reset_gesture(self) -> None:
+        self._press_point = self._press_scene = None
+        self._drag_point = None
+        self._press_region = None
+        self._gesture = None
+        self._plot_pan = None
+        self.rubber_band = None
+        self._collapse_on_release = False
+        self.viewport().unsetCursor()
+        self.viewport().update()
+
+    def restore_positions(self) -> None:
+        for item in self.items_by_id.values():
+            item.setPos(item.region.position.x_mm, item.region.position.y_mm)
+        self.reset_gesture()
+
+    def update_region(self, region: MathRegion, box: LayoutBox) -> None:
+        item = self.items_by_id[region.id]
+        damage = self._region_damage(item)
+        item.set_region(region, box)
+        self._set_working_rect(self.sceneRect().united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100)))
+        self.viewport().update(damage.united(self._region_damage(item)))
+
+    def home(self) -> None:
+        self.center_document(QPointF(self.viewport().width() / self.transform().m11() / 2 - 10,
+                                    self.viewport().height() / self.transform().m22() / 2 - 10))
+
+    def center_document(self, point: QPointF) -> None:
+        # Grow before centering, otherwise QGraphicsView clamps the requested target.
+        radius = max(100.0, self.viewport().width() / self.transform().m11(),
+                     self.viewport().height() / self.transform().m22())
+        self._set_working_rect(self.sceneRect().united(QRectF(point.x() - radius, point.y() - radius,
+                                                            2 * radius, 2 * radius)))
+        self._navigating = True
+        try:
+            self.centerOn(point)
+        finally:
+            self._navigating = False
+        self.ensure_working_area()
+
+    def set_zoom(self, zoom: float, anchor: QPointF | None = None) -> None:
+        validate_zoom(zoom)
+        if isclose(zoom, self._zoom, rel_tol=0, abs_tol=1e-14):
+            return
+        center_pixel = QPointF(self.viewport().width() / 2, self.viewport().height() / 2)
+        anchor = center_pixel if anchor is None else anchor
+        before = self.document_point(anchor)
+        scale = DISPLAY_UNITS_PER_MM * zoom
+        center = before + (center_pixel - anchor) / scale
+        half_width, half_height = center_pixel.x() / scale, center_pixel.y() / scale
+        target = QRectF(center.x() - half_width, center.y() - half_height, 2 * half_width, 2 * half_height)
+        self._set_working_rect(self.sceneRect().united(target.adjusted(-100, -100, 100, 100)))
+        self._navigating = True
+        try:
+            self._zoom = zoom
+            self.setTransform(QTransform.fromScale(scale, scale))
+            self.centerOn(center)
+        finally:
+            self._navigating = False
+        self.ensure_working_area()
+        self.zoom_changed.emit(zoom)
+        self.viewport_changed.emit()
+        self.viewport().update()
+
+    def zoom_by(self, factor: float) -> None:
+        self.set_zoom(max(MIN_ZOOM, min(MAX_ZOOM, self.zoom * factor)))
+
+    def show_all(self) -> None:
+        if not self.items_by_id:
+            self.set_zoom(1.0)
+            self.home()
+            return
+        bounds = self.scene().itemsBoundingRect()
+        scale = min(max(1, self.viewport().width() - 40) / max(1e-6, bounds.width()),
+                    max(1, self.viewport().height() - 40) / max(1e-6, bounds.height()))
+        requested = scale / DISPLAY_UNITS_PER_MM
+        self.set_zoom(max(MIN_ZOOM, min(MAX_ZOOM, requested)))
+        self.center_document(bounds.center())
+        if requested < MIN_ZOOM:
+            self.navigation_issue.emit("Все области не помещаются при минимальном масштабе 10%.")
+
+    def center_region(self, identifier: str) -> None:
+        self.center_document(self.items_by_id[identifier].sceneBoundingRect().center())
+
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawBackground(painter, rect)
+        rect = rect.intersected(self.mapToScene(self.viewport().rect()).boundingRect())
+        self._paint_grid(painter, rect)
+        self.page_overlay.paint_guides(painter, rect, self.palette(), self.transform().m11())
+
+    def _paint_grid(self, painter: QPainter, rect: QRectF) -> None:
+        plan = visible_grid(rect.left(), rect.top(), rect.right(), rect.bottom(), self.grid, self.zoom)
+        if (not plan.x and not plan.y) or self.grid.opacity == 0:
+            return
+        color = QColor(self.grid.color) if self.grid.color else self.palette().color(QPalette.ColorRole.Text)
+        base = self.palette().color(QPalette.ColorRole.Base)
+        opacity = self.grid.opacity
+        # The sheet has a solid background. Preblend once instead of alpha-blending every stroke.
+        color = QColor.fromRgbF(opacity * color.redF() + (1 - opacity) * base.redF(),
+                                opacity * color.greenF() + (1 - opacity) * base.greenF(),
+                                opacity * color.blueF() + (1 - opacity) * base.blueF())
+        pen = QPen(color)
+        pen.setCosmetic(True)
+        pen.setWidthF(0.0 if self.grid.style == "lines" else 2.0)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setPen(pen)
+        if self.grid.style == "lines":
+            lines = [QLineF(x, rect.top(), x, rect.bottom()) for x in plan.x]
+            lines.extend(QLineF(rect.left(), y, rect.right(), y) for y in plan.y)
+            painter.drawLines(lines)
+        else:
+            painter.drawPoints([QPointF(x, y) for x in plan.x for y in plan.y])
+        painter.restore()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        self.ensure_working_area()
+        if self._ready:
+            self.viewport_changed.emit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.ensure_working_area()
+        if self._ready:
+            self.viewport_changed.emit()
+
+    def _scroll_pixels(self, x: float, y: float) -> None:
+        delta = self._scroll_remainder + QPointF(x, y)
+        ix, iy = int(delta.x()), int(delta.y())
+        self._scroll_remainder = delta - QPointF(ix, iy)
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + ix)
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() + iy)
+
+    def wheelEvent(self, event) -> None:
+        pixels, angle = event.pixelDelta(), event.angleDelta()
+        amount = angle.y() / 120 if angle.y() else pixels.y() / 240
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.set_zoom(max(MIN_ZOOM, min(MAX_ZOOM, self.zoom * 1.2 ** amount)), event.position())
+        elif (amount and event.modifiers() == Qt.KeyboardModifier.NoModifier and self._gesture is None
+              and (plot := self._selected_plot_at(event.position())) is not None):
+            plot.zoom_at(event.position(), amount)
+        else:
+            factor = QApplication.wheelScrollLines() * 20 / 120
+            dx, dy = (pixels.x(), pixels.y()) if not pixels.isNull() else (angle.x() * factor, angle.y() * factor)
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                dx, dy = dx if dx else dy, 0
+            self._scroll_pixels(-dx, -dy)
+        self._hover_plot_at(event.position())
+        event.accept()
+
+    def region_item_at(self, point):
+        item = self.itemAt(point)
+        while item is not None:
+            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem)):
+                return item
+            item = item.parentItem()
+        return None
+
+    def _selected_plot_at(self, position: QPointF) -> VectorPlotItem | None:
+        if self.active_id is not None or len(self.selected_ids) != 1:
+            return None
+        item = self.region_item_at(position.toPoint())
+        if (isinstance(item, VectorPlotItem) and item.region.id == self.selected_ids[0]
+                and item.plot_contains(position)):
+            return item
+        return None
+
+    def set_plot_antialias(self, enabled):
+        self.plot_antialias = enabled
+        for item in self.items_by_id.values():
+            if isinstance(item, VectorPlotItem) and item.region.appearance.antialias is None:
+                item.apply_palette()
+
+    def _keyboard_plot(self):
+        if self.active_id is None and self._gesture is None and len(self.selected_ids) == 1:
+            item = self.items_by_id.get(self.selected_ids[0])
+            if isinstance(item, VectorPlotItem):
+                return item
+        return None
+
+    def _plot_key(self, event, plot):
+        key, modifiers = event.key(), event.modifiers()
+        if key == Qt.Key.Key_R and modifiers == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            plot.reset_view()
+            return True
+        if modifiers & ~(Qt.KeyboardModifier.KeypadModifier | Qt.KeyboardModifier.ShiftModifier):
+            return False
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.edit_requested.emit(plot.region.id, None)
+        elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Minus):
+            plot.zoom_at(plot.plot_bounds().center(), 1 if key == Qt.Key.Key_Plus else -1)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_Up):
+            x, y = {Qt.Key.Key_Left: (-0.1, 0), Qt.Key.Key_Right: (0.1, 0),
+                    Qt.Key.Key_Down: (0, -0.1), Qt.Key.Key_Up: (0, 0.1)}[key]
+            plot.pan_by_fraction(x, y)
+        else:
+            return False
+        return True
+
+    def _hover_plot_at(self, position: QPointF | None) -> None:
+        item = self.region_item_at(position.toPoint()) if position is not None else None
+        plot = item if isinstance(item, VectorPlotItem) and item.plot_contains(position) else None
+        if self._hovered_plot is not None and self._hovered_plot is not plot:
+            self._hovered_plot.set_hover(None)
+        self._hovered_plot = plot
+        if plot is not None:
+            plot.set_hover(position)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton:
+            if self._gesture is not None:
+                self.gesture_cancelled.emit()
+            position = event.position()
+            if (plot := self._selected_plot_at(position)) is not None:
+                self._plot_pan = plot, position
+            else:
+                self._pan_point = position
+            self._hover_plot_at(None)
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            for identifier in ((self.active_id,) if self.active_id else self.selected_ids):
+                selected = self.items_by_id.get(identifier)
+                if isinstance(selected, (TextItem, VectorPlotItem)) and self.resize_handle(selected).contains(self.document_point(event.position())):
+                    self.prepare_gesture.emit()
+                    self._hover_plot_at(None)
+                    self._press_scene = selected.scenePos()
+                    self._press_point = event.position()
+                    self._drag_point = event.position()
+                    self._resize_moved = False
+                    self.setFocus(Qt.FocusReason.MouseFocusReason)
+                    self._gesture = 'resize'
+                    self.resize_started.emit(identifier)
+                    event.accept()
+                    return
+            if isinstance(self.itemAt(event.position().toPoint()),QGraphicsProxyWidget):
+                super().mousePressEvent(event)
+                return
+            self.prepare_gesture.emit()
+            item = self.region_item_at(event.position().toPoint())
+            self._press_point = event.position()
+            self._press_scene = self.document_point(event.position())
+            self._press_modifiers = event.modifiers()
+            self._press_region = item.region.id if item is not None else None
+            self._gesture = None
+            self._collapse_on_release = False
+            if item is not None:
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    self.region_toggled.emit(item.region.id)
+                elif item.region.id in self.selected_ids and len(self.selected_ids) > 1:
+                    self._collapse_on_release = True
+                else:
+                    self.region_chosen.emit(item.region.id)
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.reset_gesture()
+        item = self.region_item_at(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and item is not None:
+            scene_position = self.document_point(event.position())
+            if isinstance(item, FormulaItem) and item.result_rect().contains(item.mapFromScene(scene_position)):
+                index = item.result_cell_at(scene_position)
+                if index is None:
+                    self.result_unit_requested.emit(item.region.id)
+                else:
+                    self.result_cell_unit_requested.emit(item.region.id, index)
+                event.accept()
+                return
+            self.edit_requested.emit(item.region.id, scene_position)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key()==Qt.Key.Key_Alt and self._gesture=='resize':
+            self._resize_at(self._drag_point,event.modifiers()|Qt.KeyboardModifier.AltModifier)
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Alt and self._gesture == "move":
+            self._update_gesture(self._drag_point, event.modifiers() | Qt.KeyboardModifier.AltModifier)
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            if (plot := self._keyboard_plot()) is not None:
+                plot.clear_pin()
+            else:
+                self.escape_requested.emit()
+            event.accept()
+            return
+        if isinstance(self.scene().focusItem(),QGraphicsProxyWidget):
+            super().keyPressEvent(event)
+            return
+        if (plot := self._keyboard_plot()) is not None and self._plot_key(event, plot):
+            event.accept()
+            return
+        if self.insertion is not None and (event.matches(QKeySequence.StandardKey.Paste)
+                or event.modifiers() == Qt.KeyboardModifier.ControlModifier and event.key() in (Qt.Key.Key_M, Qt.Key.Key_U, Qt.Key.Key_Backslash)
+                or event.key() == Qt.Key.Key_V
+                    and event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier
+                    == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                or event.text() and all(c.isprintable() for c in event.text())
+                    and not event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier | Qt.KeyboardModifier.AltModifier)):
+            self.first_key.emit(event)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key()==Qt.Key.Key_Alt and self._gesture=='resize':
+            self._resize_at(self._drag_point,event.modifiers() & ~Qt.KeyboardModifier.AltModifier)
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Alt and self._gesture == "move":
+            self._update_gesture(self._drag_point, event.modifiers() & ~Qt.KeyboardModifier.AltModifier)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def inputMethodEvent(self, event) -> None:
+        if self.insertion is not None and event.commitString():
+            self.text_committed.emit(event.commitString())
+            event.accept()
+            return
+        super().inputMethodEvent(event)
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawForeground(painter, rect)
+        scale = self.transform().m11()
+        color = self.palette().color(QPalette.ColorRole.Highlight)
+        pen = QPen(color)
+        pen.setCosmetic(True)
+        pen.setWidthF(1)
+        painter.setPen(pen)
+        if self.insertion is not None:
+            point = snap_position(self.insertion, self.grid, bypass=self.insertion_bypass)
+            radius = 5 / scale
+            painter.drawLine(QLineF(point.x_mm - radius, point.y_mm, point.x_mm + radius, point.y_mm))
+            painter.drawLine(QLineF(point.x_mm, point.y_mm - radius, point.x_mm, point.y_mm + radius))
+        for identifier in ((self.active_id,) if self.active_id else self.selected_ids):
+            if identifier not in self.items_by_id:
+                continue
+            if self.active_id is None:
+                pen.setStyle(Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+            painter.drawRect(self.items_by_id[identifier].sceneBoundingRect().adjusted(-3 / scale, -3 / scale, 3 / scale, 3 / scale))
+            if isinstance(self.items_by_id[identifier], (TextItem, VectorPlotItem)):
+                painter.fillRect(self.resize_handle(self.items_by_id[identifier]),color)
+        if self.rubber_band is not None:
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawRect(self.rubber_band)
+        pen.setColor(QColor("#c88a25"))
+        pen.setWidthF(3)
+        painter.setPen(pen)
+        visible = self.items(self.viewport().rect())
+        self.page_overlay.paint_warnings(painter, (item for item in visible if isinstance(item, (FormulaItem, TextItem, VectorPlotItem))),
+                                         self.palette(), scale)
+        for item in visible:
+            if isinstance(item, FormulaItem) and item.region.draft is not None:
+                painter.drawPoint(item.sceneBoundingRect().topRight() + QPointF(3 / scale, -3 / scale))
+        painter.save()
+        painter.resetTransform()
+        font = QFont()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        for item in visible:
+            if not isinstance(item, (FormulaItem, VectorPlotItem)):
+                continue
+            if isinstance(item, VectorPlotItem):
+                item.draw_inspection(painter, self.viewport().rect())
+            point = self.mapFromScene(item.scenePos())
+            phase = item.calculation.phase
+            if isinstance(item, FormulaItem) and phase in (ResultPhase.ERROR, ResultPhase.STALE, ResultPhase.RUNNING):
+                painter.setPen(QColor("#cf6a45") if phase == ResultPhase.ERROR else self.palette().color(QPalette.ColorRole.PlaceholderText))
+                painter.drawText(point.x() - 10, point.y() + 8, "!" if phase == ResultPhase.ERROR else "↻" if phase == ResultPhase.STALE else "…")
+            if self.show_calculation_order:
+                painter.setPen(self.palette().color(QPalette.ColorRole.Highlight))
+                painter.drawText(point.x() - 18, point.y() - 4, str(self.order_numbers.get(item.region.id, "")))
+        painter.restore()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._gesture == 'resize':
+            self._resize_at(event.position(),event.modifiers())
+            event.accept()
+            return
+        if self._plot_pan is not None:
+            plot, before = self._plot_pan
+            position = event.position()
+            if position != before:
+                plot.pan_between(before, position)
+                self._plot_pan = plot, position
+            event.accept()
+            return
+        if self._pan_point is not None:
+            delta = event.position() - self._pan_point
+            self._pan_point = event.position()
+            self._scroll_pixels(-delta.x(), -delta.y())
+            event.accept()
+            return
+        if self._press_point is not None:
+            if self._gesture is None and (event.position() - self._press_point).manhattanLength() >= QApplication.startDragDistance():
+                if self._press_region is not None:
+                    if self._press_region not in self.selected_ids:
+                        return
+                    self._gesture = "move"
+                    self._collapse_on_release = False
+                    self.move_started.emit()
+                    self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+                else:
+                    self._gesture = "marquee"
+                    self.marquee_started.emit(bool(self._press_modifiers & Qt.KeyboardModifier.ControlModifier))
+            if self._gesture is not None:
+                self._hover_plot_at(None)
+                self._update_gesture(event.position(), event.modifiers())
+            event.accept()
+            return
+        point = self.document_point(event.position())
+        position = Position(max(-MAX_COORDINATE_MM, min(MAX_COORDINATE_MM, point.x())),
+                            max(-MAX_COORDINATE_MM, min(MAX_COORDINATE_MM, point.y())))
+        self.pointer_changed.emit(position, snap_position(position, self.grid,
+                                  bypass=bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)))
+        self._hover_plot_at(event.position())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._gesture == 'resize' and event.button()==Qt.MouseButton.LeftButton:
+            self._resize_at(event.position(),event.modifiers())
+            self.resize_finished.emit()
+            self.reset_gesture()
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.MiddleButton and (self._plot_pan is not None or self._pan_point is not None):
+            if self._plot_pan is not None:
+                plot, before = self._plot_pan
+                if event.position() != before:
+                    plot.pan_between(before, event.position())
+            self._plot_pan = None
+            self._pan_point = None
+            self._hover_plot_at(event.position())
+            self.viewport().unsetCursor()
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._press_point is not None:
+            if self._gesture is not None:
+                self._update_gesture(event.position(), event.modifiers())
+                if self._gesture == "move":
+                    self.move_finished.emit()
+                else:
+                    self.marquee_finished.emit()
+            elif self._press_region is None:
+                point = self.document_point(event.position())
+                if abs(point.x()) <= MAX_COORDINATE_MM and abs(point.y()) <= MAX_COORDINATE_MM:
+                    self.insertion_requested.emit(Position(point.x(), point.y()),
+                                                  bool(self._press_modifiers & Qt.KeyboardModifier.AltModifier))
+            elif self._collapse_on_release:
+                self.region_chosen.emit(self._press_region)
+            elif self._press_modifiers == Qt.KeyboardModifier.NoModifier:
+                item = self.items_by_id.get(self._press_region)
+                if isinstance(item, VectorPlotItem):
+                    item.toggle_pin(event.position())
+            self.reset_gesture()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _update_gesture(self, point: QPointF, modifiers) -> None:
+        self._drag_point = point
+        current = self.document_point(point)
+        if self._gesture == "move":
+            delta = current - self._press_scene
+            self.move_previewed.emit(delta.x(), delta.y(), bool(modifiers & Qt.KeyboardModifier.AltModifier))
+            return
+        self.rubber_band = QRectF(self._press_scene, current).normalized()
+        contained = current.x() >= self._press_scene.x()
+        found = []
+        for item in self.scene().items(self.rubber_band):
+            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem)):
+                bounds = item.sceneBoundingRect()
+                if self.rubber_band.contains(bounds) if contained else self.rubber_band.intersects(bounds):
+                    found.append(item.region.id)
+        self.marquee_previewed.emit(found)
+        self.viewport().update()
+
+    def focusOutEvent(self, event) -> None:
+        if self._gesture is not None:
+            self.gesture_cancelled.emit()
+        self.reset_gesture()
+        self._hover_plot_at(None)
+        super().focusOutEvent(event)
+
+    def resize_handle(self,item):
+        bounds = item.sceneBoundingRect()
+        radius = 4/self.transform().m11()
+        y = bounds.bottom() if isinstance(item, VectorPlotItem) else bounds.center().y()
+        return QRectF(bounds.right()-radius,y-radius,2*radius,2*radius)
+
+    def _resize_at(self,point,modifiers):
+        self._drag_point = point
+        if not self._resize_moved and (point-self._press_point).manhattanLength()<QApplication.startDragDistance():
+            return
+        self._resize_moved = True
+        extent = self.document_point(point) - self._press_scene
+        self.resize_previewed.emit(extent.x(), extent.y(), bool(modifiers & Qt.KeyboardModifier.AltModifier))
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.UngrabMouse and getattr(self, "_gesture", None) is not None:
+            self.gesture_cancelled.emit()
+        return super().event(event)
+
+    def viewportEvent(self, event) -> bool:
+        if event.type() == QEvent.Type.UngrabMouse and getattr(self, "_gesture", None) is not None:
+            self.gesture_cancelled.emit()
+        if event.type() == QEvent.Type.UngrabMouse and getattr(self, "_plot_pan", None) is not None:
+            self._plot_pan = None
+            self.viewport().unsetCursor()
+        if event.type() == QEvent.Type.Leave and getattr(self, "_hovered_plot", None) is not None:
+            self._hover_plot_at(None)
+        return super().viewportEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self.setBackgroundBrush(self.palette().brush(QPalette.ColorRole.Base))
+            if self.scene() is not None:
+                for item in self.items_by_id.values():
+                    if isinstance(item, VectorPlotItem):
+                        item.apply_palette()
+                self.scene().update()
