@@ -13,6 +13,7 @@ from .model import (
     EMPTY, Address, Editable, EditIssue, EditNode, Kind, Placeholder,
     get_at, name, unit_draft,
 )
+from .navigation import editing_context
 from .selection import SubtreeRange, TextRange
 
 
@@ -74,15 +75,11 @@ def unit_range(state: EditorState) -> UnitRange | None:
         return None
     node = get_at(state.tree, path)
     exponent = _exponent(state.tree, path, address)
-    if address == path:
-        start, end = 0, len(node.token)
-    else:
-        part = _spans(node, path).get(address)
-        start, end = (part.span.start, part.span.end) if part is not None else (0, len(node.token))
+    part = _spans(node, path).get(address) if address != path else None
+    start, end = (part.span.start, part.span.end) if part is not None else (0, len(node.token))
     if isinstance(selected, SubtreeRange):
         return UnitRange(path, start, end, address == path, exponent)
     if isinstance(selected, TextRange) or state.cursor.position == Position.TEXT:
-        part = _spans(node, path).get(address)
         offsets = _offsets(node.token, part) if part is not None else range(start, end + 1)
         if isinstance(selected, TextRange):
             return UnitRange(path, offsets[selected.start], offsets[selected.end], exponent=exponent)
@@ -103,10 +100,7 @@ def _destination(node: EditNode, path: Address, offset: int) -> Cursor:
             continue
         if part.kind == UnitSyntaxKind.SLOT:
             return Cursor(address, Position.SLOT)
-        if part.kind == UnitSyntaxKind.SYMBOL:
-            right = offset - part.span.start >= part.span.end - offset
-            best = Cursor(address, Position.AFTER if right else Position.BEFORE)
-        elif part.kind == UnitSyntaxKind.INTEGER:
+        if part.kind in (UnitSyntaxKind.SYMBOL, UnitSyntaxKind.INTEGER):
             offsets = _offsets(node.token, part)
             index = min(range(len(offsets)), key=lambda i: abs(offsets[i] - offset))
             best = Cursor(address, Position.TEXT, index)
@@ -134,10 +128,6 @@ def paste_unit_fragment(
 ) -> CommandResult:
     if target.exponent or target.whole:
         return replace_unit_text(state, target, source, limits=limits)
-    if operand is None and state.selected is None:
-        node = get_at(state.tree, state.cursor.address)
-        if isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL:
-            return _issue(state, "invalid_unit_clipboard", "Для вставки выделите идентификатор целиком")
     try:
         syntax, _ = parse_unit_draft(source)
     except EngineError:
@@ -203,10 +193,10 @@ def complete_unit_token(state: EditorState, source: str) -> CommandResult:
 
 
 def unit_prefix(state: EditorState) -> str | None:
-    if state.selected is not None or state.cursor.position != Position.AFTER:
+    if state.selected is not None or state.cursor.position != Position.TEXT:
         return None
     node = get_at(state.tree, state.cursor.address)
-    if isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL:
+    if node.kind == Kind.UNIT_SYMBOL and state.cursor.offset == len(node.token):
         return node.token if node.token != "1" else None
     return None
 
@@ -225,8 +215,6 @@ def unit_tab(state: EditorState, *, forward: bool) -> Cursor | None:
         if stop.address != current.address and (
             stop.position == Position.SLOT
             or _is_text(node) and stop.position == Position.TEXT and stop.offset == (0 if forward else len(node.token))
-            or isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL
-            and stop.position == (Position.BEFORE if forward else Position.AFTER)
         ):
             return Cursor((*path, *stop.address), stop.position, stop.offset)
     if forward:
@@ -235,38 +223,60 @@ def unit_tab(state: EditorState, *, forward: bool) -> Cursor | None:
     return _at_edge(parent.children[0], (*path[:-1], 0), right=True)
 
 
+def _detach_unit(state: EditorState, path: Address, attachment: EditNode) -> CommandResult:
+    value = attachment.children[0]
+    return _commit(state, path, value, _at_edge(value, path, right=True))
+
+
+def _empty_unit(unit: Editable) -> bool:
+    return isinstance(unit, Placeholder) or (unit.kind == Kind.UNIT and isinstance(unit.children[0], Placeholder))
+
+
 def delete_unit(state: EditorState, *, backward: bool) -> CommandResult | None:
+    cursor = state.cursor
     target = unit_range(state)
+    if target is None and backward and state.selected is None and cursor.position == Position.AFTER:
+        outside = editing_context(state.tree, cursor)
+        attachment = get_at(state.tree, outside.address)
+        if isinstance(attachment, EditNode) and attachment.kind == Kind.ATTACH_UNIT:
+            path = (*outside.address, 1)
+            unit = attachment.children[1]
+            if _empty_unit(unit):
+                return _detach_unit(state, outside.address, attachment)
+            # The closing brace is implicit on the sheet. Backspace reaches the last unit character.
+            cursor = Cursor(path, Position.AFTER)
+            target = unit_range(state.move(cursor))
+    if target is None and not backward and state.selected is None and cursor.address and cursor.address[-1] == 0:
+        path = cursor.address[:-1]
+        parent = get_at(state.tree, path)
+        if (parent.kind == Kind.ATTACH_UNIT and cursor == _at_edge(parent.children[0], cursor.address, right=True)
+                and _empty_unit(parent.children[1])):
+            return _detach_unit(state, path, parent)
     if target is None:
         return None
     path = target.path
-    if target.whole:
+    original = get_at(state.tree, path)
+    at_empty_edge = (state.selected is None and cursor.address == path and _empty_unit(original)
+                     and cursor.position == (Position.AFTER if backward else Position.BEFORE))
+    if target.whole or at_empty_edge:
         parent = get_at(state.tree, path[:-1])
         if parent.kind == Kind.ATTACH_UNIT:
-            base = parent.children[0]
-            return _commit(state, path[:-1], base, _at_edge(base, path[:-1], right=True))
-        return replace_unit_text(state, target, "")
+            return _detach_unit(state, path[:-1], parent)
     if state.selected is not None:
         return replace_unit_text(state, target, "")
-    original = get_at(state.tree, path)
-    address = state.cursor.address
+    address = cursor.address
     node = get_at(state.tree, address)
-    if isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL and state.cursor.position != (
-        Position.AFTER if backward else Position.BEFORE
-    ):
-        return CommandResult(state)
-    if isinstance(node, EditNode) and node.kind == Kind.UNIT_POWER and backward and state.cursor.position == Position.AFTER:
-        spans = _spans(original, path)
-        start = spans[(*address, 0)].span.end
-        return replace_unit_text(state, UnitRange(path, start, target.end), "")
+    if isinstance(node, EditNode):
+        if node.kind == Kind.UNIT_SYMBOL and cursor.offset == (0 if backward else len(node.token)):
+            return CommandResult(state)
+        if node.kind == Kind.UNIT_POWER and backward and cursor.position == Position.AFTER:
+            spans = _spans(original, path)
+            start = spans[(*address, 0)].span.end
+            return replace_unit_text(state, UnitRange(path, start, target.end), "")
     start = target.start - int(backward)
     end = start + 1
     if not 0 <= start < end <= len(original.token):
         return CommandResult(state)
-    for part in _spans(original, path).values():
-        if part.kind == UnitSyntaxKind.SYMBOL and part.span.start <= start < part.span.end:
-            start, end = part.span.start, part.span.end
-            break
     return replace_unit_text(state, UnitRange(path, start, end), "")
 
 

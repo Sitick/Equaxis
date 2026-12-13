@@ -134,6 +134,15 @@ class RegionResult:
     plot_data: PlotResult | None = None
 
     @property
+    def current_diagnostic(self) -> Diagnostic | None:
+        if self.presentation is not None:
+            if self.phase in (ResultPhase.ERROR, ResultPhase.INCOMPLETE):
+                return self.presentation.diagnostic
+            if self.phase == ResultPhase.SUCCESS:
+                return self.presentation.unit_issue
+        return None
+
+    @property
     def plot_point_count(self):
         if self.plot_data is not None:
             return self.plot_data.point_count

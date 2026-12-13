@@ -178,6 +178,7 @@ class DocumentEvaluation:
         return tuple(updated)
 
     def calculate(self, document, *, full=False, limits=DEFAULT_LIMITS, pass_limits=None, _observe=None):
+        document = document.calculation_snapshot()
         limits = calculation_limits(document.calculation, limits)
         pass_limits = document_pass_limits(document.calculation, pass_limits)
         ordered = calculation_order(document.regions, document.row_height_mm)

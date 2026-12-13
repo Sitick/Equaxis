@@ -17,6 +17,7 @@ class Position(StrEnum):
     TEXT = "text"
     SLOT = "slot"
     DIRECTION = "direction"
+    PARAMETERS_AFTER = "parameters_after"
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,24 @@ class Cursor:
 
 def _is_text(node: Editable) -> bool:
     return isinstance(node, EditNode) and node.kind in (Kind.NAME, Kind.NUMBER, *_UNIT_TEXT)
+
+
+def parameters_edge(definition: EditNode, address: Address, *, right: bool) -> Cursor:
+    # Attach the closing edge to the body path, immediately before the body itself.
+    if right:
+        return Cursor((*address, len(definition.children) - 1), Position.PARAMETERS_AFTER)
+    return _at_edge(definition.children[0], (*address, 0), right=True)
+
+
+def parameters_owner(tree: Editable, cursor: Cursor) -> Address | None:
+    if not cursor.address or (cursor.address[-1] != 0 and cursor.position != Position.PARAMETERS_AFTER):
+        return None
+    address = cursor.address[:-1]
+    parent = get_at(tree, address)
+    if isinstance(parent, EditNode) and parent.kind == Kind.DEFINITION:
+        if cursor == parameters_edge(parent, address, right=cursor.position == Position.PARAMETERS_AFTER):
+            return address
+    return None
 
 
 def is_valid(tree: Editable, cursor: Cursor) -> bool:
@@ -46,6 +65,8 @@ def is_valid(tree: Editable, cursor: Cursor) -> bool:
         return isinstance(node, Placeholder)
     if cursor.position == Position.DIRECTION:
         return isinstance(node, EditNode) and node.kind == Kind.LIMIT and node.token is not None
+    if cursor.position == Position.PARAMETERS_AFTER:
+        return parameters_owner(tree, cursor) is not None
     return not cursor.address or (not _is_text(node) and not isinstance(node, Placeholder))
 
 
@@ -80,6 +101,8 @@ def positions(tree: Editable) -> tuple[Cursor, ...]:
             result.extend(Cursor(path, Position.TEXT, offset) for offset in range(len(node.token) + 1))
         else:
             for index, child in enumerate(node.children):
+                if node.kind == Kind.DEFINITION and index == len(node.children) - 1:
+                    result.append(parameters_edge(node, path, right=True))
                 visit(child, (*path, index))
             if node.kind == Kind.LIMIT and node.token is not None:
                 result.append(Cursor(path, Position.DIRECTION))

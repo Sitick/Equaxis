@@ -14,7 +14,7 @@ from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits, calculation_
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
 from equaxis.engine.validation import normalize_name
 from equaxis.math_editor.clipboard import _check_json_depth, decode_tree, encode_tree
-from equaxis.units import DIMENSIONLESS
+from equaxis.units import DIMENSIONLESS, UnitKind, parse_unit
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH
 from equaxis.units.parser import parse_unit_syntax
 
@@ -363,11 +363,13 @@ def _read_plot(data, limits, previous, request, point_sources):
             if not isinstance(axis, list) or len(axis) != 2:
                 raise ValueError("Invalid plot axis")
             dimension, unit = _decode_dimension(axis[0]), axis[1]
-            if not isinstance(unit, str) or len(unit) > MAX_UNIT_SOURCE_LENGTH or bool(unit) == (dimension == DIMENSIONLESS):
+            if not isinstance(unit, str) or len(unit) > MAX_UNIT_SOURCE_LENGTH or not unit and dimension != DIMENSIONLESS:
                 raise ValueError("Invalid plot axis unit")
             if unit:
                 try:
                     parse_unit_syntax(unit)
+                    if dimension == DIMENSIONLESS and parse_unit(unit).kind is not UnitKind.ANGLE:
+                        raise ValueError("Invalid angular plot axis unit")
                 except EngineError as error:
                     raise ValueError("Invalid plot axis unit syntax") from error
             parsed.append(PlotAxis(dimension, unit))

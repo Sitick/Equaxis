@@ -107,6 +107,21 @@ class IsolatedResult:
     matrix_default_unit: str | None = None
     discarded_cell_units: CellPositions = ()
 
+    @property
+    def vector_shape(self) -> tuple[int, int] | None:
+        if self.vector_preview is not None:
+            return self.vector_preview.rows, self.vector_preview.cols
+        matrix = self.matrix or self.quantity_matrix
+        if self.symbolic is not None:
+            expression = self.symbolic.expression
+            if isinstance(expression, AttachUnit):
+                expression = expression.operand
+            if isinstance(expression, MatrixLiteral):
+                matrix = expression
+        if matrix is not None and min(matrix.rows, matrix.cols) == 1 < max(matrix.rows, matrix.cols):
+            return matrix.rows, matrix.cols
+        return None
+
     def matrix_cell_at(self, index: int) -> tuple[tuple[int, int], str] | None:
         """Return the document position and displayed unit of a visible cell."""
         quantity = self.vector_preview.quantity_sample if self.vector_preview is not None else self.quantity_matrix
@@ -227,6 +242,8 @@ def encode_isolated_result(result: IsolatedResult) -> bytes:
     if preview is not None:
         encoded_preview = reply["vector_preview"]
         encoded_preview["unit"] = preview.unit.encode() if preview.unit else None
+        if preview.matrix_sample is None:
+            del encoded_preview["matrix_sample"]
         if not preview.undefined_count:
             del encoded_preview["undefined_count"]
         if preview.quantity_sample is not None:
@@ -327,7 +344,7 @@ def _matrix_fields(data: object, limits: EvaluationLimits, *extra: str) -> tuple
     return rows, cols, cells
 
 
-def _decode_matrix(data: object, text: str, limits: EvaluationLimits) -> MatrixPresentation:
+def _decode_matrix(data: object, text: str | None, limits: EvaluationLimits) -> MatrixPresentation:
     rows, cols, cells = _matrix_fields(data, limits)
     remaining = limits.max_output_length
     presentation = []
@@ -350,9 +367,10 @@ def _decode_matrix(data: object, text: str, limits: EvaluationLimits) -> MatrixP
         elif kind not in (PresentationKind.REAL, PresentationKind.COMPLEX, PresentationKind.UNDEFINED) or pair is not None:
             raise ValueError("Invalid matrix cell kind")
         presentation.append(MatrixCellPresentation(value, kind, tuple(pair) if pair is not None else None))
-    values = [cell.text for cell in presentation]
-    if text not in (matrix_text(cols, values, ", "), matrix_text(cols, values, "; ")):
-        raise ValueError("Matrix text and cells disagree")
+    if text is not None:
+        values = [cell.text for cell in presentation]
+        if text not in (matrix_text(cols, values, ", "), matrix_text(cols, values, "; ")):
+            raise ValueError("Matrix text and cells disagree")
     return MatrixPresentation(rows, cols, tuple(presentation))
 
 
@@ -541,6 +559,7 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
             or preview_data is not None and (text is None or not succeeded)):
         raise ValueError('Invalid vector preview result')
     sample_data = preview_data.pop("quantity_sample", None) if isinstance(preview_data, dict) else None
+    matrix_sample_data = preview_data.pop("matrix_sample", None) if isinstance(preview_data, dict) else None
     preview = decode_preview(preview_data, limits) if preview_data is not None else None
     sample_shape = ((1, 2 * VECTOR_PREVIEW_EDGE) if preview.rows == 1
                     else (2 * VECTOR_PREVIEW_EDGE, 1)) if preview else None
@@ -559,6 +578,16 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
         if (sample.rows, sample.cols) != sample_shape or sample.common_unit != preview.unit:
             raise ValueError("Invalid quantity vector sample")
         preview = replace(preview, quantity_sample=sample)
+    if matrix_sample_data is not None:
+        if kind != PresentationKind.VECTOR_PREVIEW or sample_data is not None or preview.unit is not None:
+            raise ValueError("Unexpected numeric vector sample")
+        sample = _decode_matrix(matrix_sample_data, None, limits)
+        if ((sample.rows, sample.cols) != sample_shape
+                or sum(cell.kind == PresentationKind.UNDEFINED for cell in sample.cells) > preview.undefined_count):
+            raise ValueError("Invalid numeric vector sample")
+        preview = replace(preview, matrix_sample=sample)
+    if kind == PresentationKind.VECTOR_PREVIEW and sample_data is None and matrix_sample_data is None:
+        raise ValueError("Missing vector sample")
     dimension = reply.get("dimension")
     active_unit = reply.get("active_unit")
     request_id = reply.get("request_id")
@@ -577,11 +606,11 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
     display_unit = scalar_presentation.unit if scalar_presentation is not None else (
         matrix_presentation.common_unit if matrix_presentation is not None else preview.unit if preview else None
     )
-    from equaxis.units.parser import parse_unit_syntax
+    from equaxis.units.parser import parse_unit, parse_unit_syntax
     from .presentation import UnitPresentation
     matrix_default_unit = reply.get("matrix_default_unit")
     if matrix_default_unit is not None:
-        if display_dimension is None or display_dimension.is_dimensionless or not (
+        if display_dimension is None or not (
             matrix_presentation is not None or preview is not None and preview.quantity_sample is not None
             or symbolic is not None and isinstance(
                 symbolic.expression.operand if isinstance(symbolic.expression, AttachUnit) else symbolic.expression,
@@ -592,6 +621,8 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
         if not isinstance(matrix_default_unit, str):
             raise ValueError("Invalid default matrix display unit")
         try:
+            if display_dimension.is_dimensionless and parse_unit(matrix_default_unit).kind is not UnitKind.ANGLE:
+                raise ValueError("Invalid default angular matrix display unit")
             display_unit = UnitPresentation.from_syntax(parse_unit_syntax(matrix_default_unit))
         except EngineError as error:
             raise ValueError("Invalid default matrix display unit") from error
@@ -600,8 +631,10 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
             raise ValueError("Missing symbolic display unit")
         display_unit = UnitPresentation.from_syntax(parse_unit_syntax(symbolic.expression.unit.source))
     if display_dimension is not None:
-        if matrix_presentation is not None and (display_unit is None or display_dimension.is_dimensionless):
-            raise ValueError("Mixed or dimensionless matrix cannot specify one display dimension")
+        if matrix_presentation is not None and (
+            display_unit is None or display_dimension.is_dimensionless and matrix_default_unit is None
+        ):
+            raise ValueError("Missing common matrix unit or angular matrix metadata")
         if scalar_presentation is not None:
             try:
                 check_kind_dimension(display_dimension, scalar_presentation.kind)

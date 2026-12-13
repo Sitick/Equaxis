@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_FLOOR, localcontext
 
 from .regions import MathRegion
 from .plot import PlotRegion
-from .model import Region
+from .model import Region, takes_part_in_calculation
 from .settings import finite_number
 
 DEFAULT_ROW_HEIGHT_MM = 5.0
@@ -31,7 +31,7 @@ def spatial_order(regions, row_height_mm: float = DEFAULT_ROW_HEIGHT_MM):
 
 
 def calculation_order(regions, row_height_mm: float = DEFAULT_ROW_HEIGHT_MM) -> tuple[MathRegion | PlotRegion, ...]:
-    return spatial_order(tuple(r for r in regions if isinstance(r, (MathRegion, PlotRegion))), row_height_mm)
+    return spatial_order(tuple(r for r in regions if takes_part_in_calculation(r)), row_height_mm)
 
 
 def ordered_regions(document, selected_ids=None) -> tuple[Region, ...]:

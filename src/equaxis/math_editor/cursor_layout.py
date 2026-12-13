@@ -2,22 +2,28 @@
 
 from PySide6.QtCore import QLineF, QPointF, QRectF
 
-from .cursor import Cursor, Position, positions
+from .cursor import Cursor, Position, _at_edge, positions
 from .layout import LayoutBox
-from .model import Address, Editable, EditNode, Kind, get_at
-from .selection import IndexRange, LinearRange, MatrixRange, SelectedRange, TextRange
+from .model import Address, Editable, EditNode, _RESULT_KINDS
+from .navigation import editing_context
+from .selection import DefinitionParametersRange, IndexRange, LinearRange, MatrixRange, SelectedRange, TextRange
 
 
 class CursorGeometry:
     def __init__(self, tree: Editable, layout: LayoutBox):
         regions: dict[Address, tuple[LayoutBox, QRectF]] = {}
         self._directions: dict[Address, tuple[LayoutBox, QRectF]] = {}
+        self._parameters: dict[Address, QRectF] = {}
         pending = [(layout, 0.0, 0.0)]
         while pending:
             box, x, y = pending.pop()
             if box.address is not None:
-                owners = self._directions if box.kind == "limit_direction" else regions
-                owners[box.address] = box, QRectF(x, y, box.width, box.height)
+                bounds = box.rect.translated(x, y)
+                if box.kind == "definition_parameters":
+                    self._parameters[box.address] = bounds
+                else:
+                    owners = self._directions if box.kind == "limit_direction" else regions
+                    owners[box.address] = box, bounds
             pending.extend((child.box, x + child.x, y + child.y) for child in reversed(box.children))
 
         self._regions = regions
@@ -25,6 +31,10 @@ class CursorGeometry:
         self._lines = {}
         self._by_address: dict[Address, list[Cursor]] = {}
         for cursor in positions(tree):
+            if cursor.position == Position.PARAMETERS_AFTER:
+                rect = self._parameters[cursor.address[:-1]]
+                self._lines[cursor] = _caret(rect.right(), rect)
+                continue
             owners = self._directions if cursor.position == Position.DIRECTION else regions
             box, rect = owners[cursor.address]
             self._lines[cursor] = _line(cursor, box, rect)
@@ -53,6 +63,8 @@ class CursorGeometry:
         return self._regions[path][0].kind == "solver_vector"
 
     def selection_regions(self, selection: SelectedRange) -> tuple[QRectF, ...]:
+        if isinstance(selection, DefinitionParametersRange):
+            return (QRectF(self._parameters[selection.address]),)
         if isinstance(selection, MatrixRange):
             return tuple(self.cell_region(path) for path in selection.addresses(self._tree))
         if isinstance(selection, IndexRange):
@@ -74,7 +86,7 @@ class CursorGeometry:
                 origin = rect.topLeft()
                 # Use the displayed operand, including any layout-generated parentheses.
                 bounds = bounds.united(parent.children[2].rect.translated(origin))
-                if index:
+                if index or selection.include_leading_minus:
                     bounds = bounds.united(parent.children[1].rect.translated(origin))
             return (bounds,)
 
@@ -86,6 +98,13 @@ class CursorGeometry:
             rect.setRight(max(left, right))
         return (rect,)
 
+    def definition_parameters_at(self, point: QPointF) -> Address | None:
+        return next((path for path, bounds in self._parameters.items() if bounds.contains(point)), None)
+
+    def vectorization_at(self, point: QPointF) -> Address | None:
+        return max((path for path, (box, bounds) in self._regions.items()
+                    if box.kind == "vectorize" and bounds.contains(point)), key=len, default=None)
+
     def hit_test(self, point: QPointF) -> Cursor:
         if (owner := next((address for address, (_, rect) in self._directions.items() if rect.contains(point)), None)) is not None:
             return Cursor(owner, Position.DIRECTION)
@@ -93,6 +112,11 @@ class CursorGeometry:
             (address for address, (_, rect) in self._regions.items() if rect.contains(point)),
             key=len, default=None,
         )
+        if isinstance(self._tree, EditNode) and self._tree.kind in _RESULT_KINDS and path in ((), (0,)):
+            operand, marker = self._regions[()][0].children
+            if operand.rect.right() - 0.5 <= point.x() <= marker.rect.center().x():
+                edge = _at_edge(self._tree.children[0], (0,), right=True)
+                return editing_context(self._tree, edge)
         if (cell := self.cell_at(point)) is not None and (path is None or len(path) < len(cell)):
             path = cell
         while path and not self.positions_in(path):
@@ -119,11 +143,7 @@ class CursorGeometry:
 
     def closest_in_branch(self, path: Address, origin: QPointF) -> Cursor:
         candidates = self.positions_in(path)
-        editable = [
-            cursor for cursor in candidates
-            if cursor.position in (Position.TEXT, Position.SLOT)
-            or isinstance(node := get_at(self._tree, cursor.address), EditNode) and node.kind == Kind.UNIT_SYMBOL
-        ]
+        editable = [cursor for cursor in candidates if cursor.position in (Position.TEXT, Position.SLOT)]
         return min(editable or candidates, key=lambda cursor: (
             abs(self._lines[cursor].x1() - origin.x()),
             abs(self._lines[cursor].center().y() - origin.y()),
@@ -150,5 +170,9 @@ def _line(cursor: Cursor, box: LayoutBox, rect: QRectF) -> QLineF:
         x = rect.center().x()
     else:
         x = rect.left() if cursor.position == Position.BEFORE else rect.right()
+    return _caret(x, rect)
+
+
+def _caret(x: float, rect: QRectF) -> QLineF:
     inset = min(2.0, rect.height() * 0.12)
     return QLineF(x, rect.top() + inset, x, rect.bottom() - inset)

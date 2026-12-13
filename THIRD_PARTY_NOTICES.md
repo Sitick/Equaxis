@@ -1,4 +1,4 @@
-# Сторонние компоненты Equaxis 0.11.0 для Windows x64
+# Сторонние компоненты Equaxis для Windows x64
 
 Код Equaxis, собственная справка, логотип и комплектные примеры
 распространяются по GPL-3.0-only с [дополнительным разрешением](LICENSE-EXCEPTION.txt)
@@ -8,8 +8,9 @@
 
 | Компонент | Состав и условия |
 | --- | --- |
-| Qt Base и Qt Translations 6.12.0 | Qt Core, Gui, Widgets, PrintSupport, OpenGL и OpenGLWidgets, плагины Windows, минимальной и внеэкранной платформ, стиль Windows, ICO и русская локализация qtbase. OpenGL-модули требуются при импорте pyqtgraph. Применяются условия открытых лицензий Qt, включая LGPLv3/GPLv3, и условия встроенных сторонних компонентов. [Qt Licensing](https://doc.qt.io/qt-6.12/licensing.html) · [Состав и лицензии Qt](https://doc.qt.io/qt-6.12/licenses-used-in-qt.html) |
+| Qt Base и Qt Translations 6.12.0 | Qt Core, Gui, Widgets, PrintSupport, OpenGL и OpenGLWidgets, плагины Windows, минимальной и внеэкранной платформ, стиль Windows, ICO, JPEG и русская локализация qtbase. OpenGL-модули требуются при импорте pyqtgraph. Применяются условия открытых лицензий Qt, включая LGPLv3/GPLv3, и условия встроенных сторонних компонентов. [Qt Licensing](https://doc.qt.io/qt-6.12/licensing.html) · [Состав и лицензии Qt](https://doc.qt.io/qt-6.12/licenses-used-in-qt.html) |
 | PySide6 Essentials и Shiboken6 6.12.0 | Шесть Python-модулей Qt, их библиотеки и Shiboken. Поставка использует условия LGPLv3/GPLv3 для соответствующих компонентов. Файлы лицензий из колёс сохранены. [Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html) |
+| libjpeg-turbo | Используется плагином qjpeg из Qt Base. Уведомления и лицензии IJG и BSD включены в `licenses/LibJPEG-turbo-NOTICES.txt`. This software is based in part on the work of the Independent JPEG Group. [Qt Base 6.12](https://doc.qt.io/qt-6.12/qtgui-attribution-libjpeg.html) |
 | CPython 3.13.18, Python Build Standalone 20261124 | PSF License v2, исторические лицензии CPython, MPL 2.0 для рецептов Python Build Standalone и лицензии включённых библиотек, в том числе OpenSSL, libffi, SQLite, Tcl/Tk и zlib. [CPython](https://docs.python.org/3.13/license.html) · [Python Build Standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261124) |
 | NumPy 2.4.6 | BSD-3-Clause и лицензии вложенных компонентов. Колесо Windows включает SciPy OpenBLAS 0.3.31.188.0, LAPACK и библиотеку GCC Runtime с GCC Runtime Library Exception. Перечень и полные тексты приведены в лицензиях колеса. [NumPy](https://pypi.org/project/numpy/2.4.6/) · [SciPy OpenBLAS](https://pypi.org/project/scipy-openblas64/0.3.31.188.0/) |
 | Colorama 0.4.6, mpmath 1.3.0, SymPy 1.14.0 | Лицензии BSD. В поставке сохранены уведомления вложенных компонентов SymPy. |
@@ -41,7 +42,7 @@ Qt загружается из отдельных DLL и плагинов в `.v
 ## Соответствующие исходники
 
 Для распространения бинарных файлов через Releases комплект
-`Equaxis-0.11.0-corresponding-source.zip` и его SHA-256 должны быть доступны
+`Equaxis-0.11.1-corresponding-source.zip` и его SHA-256 должны быть доступны
 рядом с установщиком и автономным архивом на условиях раздела 6(d) GPLv3.
 Комплект включает снимок публичного исходного дерева, сценарии сборки
 и развёртывания, исходные архивы сторонних компонентов и перечень их

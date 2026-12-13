@@ -246,6 +246,10 @@ def _define_function(node: FunctionDefinition, context: EvaluationContext, budge
                 for declaration in arguments.declarations:
                     if declaration.annotation is not None:
                         _resolve_unit(declaration.annotation, context, budget)
+                    elif declaration.name.identifier not in local_names:
+                        identifier = declaration.name.identifier
+                        if context.physical_signature(identifier) is not None:
+                            captures.add(identifier)
                 pending.extend((equation, solve_locals) for equation in reversed(arguments.equations))
                 if isinstance(arguments, NumericalSolveArguments):
                     children = arguments.controls if isinstance(arguments.controls, tuple) else (arguments.controls,)
@@ -369,9 +373,13 @@ def _numeric(value: _Evaluated, node: Statement) -> Numeric:
 
 def _boolean(value: _Evaluated, node: Statement) -> bool:
     require_defined(value, node.span)
-    if not isinstance(value, BooleanValue):
-        _fail("invalid_argument_type", "Ожидается логическое значение", node)
-    return value.boolean
+    if isinstance(value, BooleanValue):
+        return value.boolean
+    if isinstance(value, ScalarValue) and not value.is_approximate:
+        value = value.number
+    if value is sp.S.Zero or value is sp.S.One:
+        return value is sp.S.One
+    _fail("invalid_argument_type", "Ожидается логическое значение или точное безразмерное число 0 либо 1", node)
 
 
 def _compare(
@@ -937,12 +945,15 @@ def _evaluate_nsolve(
         controls = tuple(_nsolve_control(arithmetic.cell(vector, *divmod(index, vector.cols)), initial, symbolic)
                          for index in range(len(vector.matrix)))
 
+    grouped_controls = tuple((control,) for control in controls) if arguments.system else (controls,)
+    unknowns = symbolic.equation_unknowns(
+        arguments.declarations, arguments.equations, context, {}, controls=grouped_controls,
+    )
+    variables = {declaration.name.identifier: unknown
+                 for declaration, unknown in zip(arguments.declarations, unknowns, strict=True)}
     if arguments.system:
-        variables = {declaration.name.identifier: symbolic.equation_unknown(declaration, context, controls=(control,))
-                     for declaration, control in zip(arguments.declarations, controls, strict=True)}
         equations = symbolic.numeric_equations(arguments.equations, context, variables)
         numbers = tuple(control.number for control in controls)
-        unknowns = tuple(variables.values())
         roots = find_system_root(
             equations, tuple(unknown.number for unknown in unknowns), numbers, settings.precision, budget, node.span,
             step_scales=tuple(abs(number) if unknown.dimensional and number != 0 else sp.S.One
@@ -953,11 +964,10 @@ def _evaluate_nsolve(
                       for unknown, root in zip(unknowns, roots, strict=True))
         return _calculus_value(SymbolicMatrix(len(roots), 1, cells), node, settings, budget)
 
-    declaration, = arguments.declarations
-    unknown = symbolic.equation_unknown(declaration, context, controls=controls)
+    unknown, = unknowns
 
     def original():
-        equation, = symbolic.numeric_equations(arguments.equations, context, {declaration.name.identifier: unknown})
+        equation, = symbolic.numeric_equations(arguments.equations, context, variables)
         return equation
 
     equation = original()

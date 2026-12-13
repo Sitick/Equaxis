@@ -112,13 +112,18 @@ class MatrixCellUnit:
     dimension: Dimension = DIMENSIONLESS
     preferred_unit: Unit | None = None
     significant_digits: int | None = None
+    kind: UnitKind = UnitKind.LINEAR
 
     def __post_init__(self) -> None:
         if not isinstance(self.dimension, Dimension):
             raise EngineError(Diagnostic("invalid_dimension", "Ячейке матрицы требуется размерность"))
+        if (self.kind is not UnitKind.LINEAR and self.kind is not UnitKind.ANGLE) or (
+            self.kind is UnitKind.ANGLE and self.dimension != DIMENSIONLESS
+        ):
+            raise EngineError(Diagnostic("unsupported_quantity_matrix_kind", "Матрица требует линейных или угловых величин"))
         if self.preferred_unit is not None and (
             not isinstance(self.preferred_unit, (ParsedUnit, UnitDefinition))
-            or self.preferred_unit.kind is not UnitKind.LINEAR or self.preferred_unit.dimension != self.dimension
+            or self.preferred_unit.kind is not self.kind or self.preferred_unit.dimension != self.dimension
         ):
             raise EngineError(Diagnostic("incompatible_dimensions", "Несовместимая единица ячейки матрицы"))
         if self.significant_digits is not None and (
@@ -126,31 +131,39 @@ class MatrixCellUnit:
         ):
             raise EngineError(Diagnostic("invalid_quantity_value", "Некорректная точность ячейки матрицы"))
 
+    @property
+    def signature(self) -> tuple[Dimension, UnitKind]:
+        return self.dimension, self.kind
+
 
 SCALAR_CELL = MatrixCellUnit()
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True)
 class QuantityMatrixValue:
-    """Canonical numbers plus either shared or row-major linear unit metadata."""
+    """Canonical numbers plus shared or row-major physical unit metadata."""
 
     numeric: MatrixValue
     metadata: MatrixCellUnit | tuple[MatrixCellUnit, ...]
     homogeneous_dimension: Dimension | None = field(init=False)
+    homogeneous_kind: UnitKind | None = field(init=False)
+    has_angles: bool = field(init=False, repr=False)
     significant_digits: int | None = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.numeric, MatrixValue):
             raise TypeError("QuantityMatrixValue требует каноническую MatrixValue")
         if isinstance(self.metadata, MatrixCellUnit):
-            dimension = self.metadata.dimension
+            dimension, kind = self.metadata.signature
+            has_angles = kind is UnitKind.ANGLE
             digits = self.metadata.significant_digits
         elif (
             isinstance(self.metadata, tuple) and len(self.metadata) == len(self.matrix)
             and all(isinstance(cell, MatrixCellUnit) for cell in self.metadata)
         ):
             first = self.metadata[0]
-            dimension = first.dimension if all(cell.dimension == first.dimension for cell in self.metadata) else None
+            dimension, kind = first.signature if all(cell.signature == first.signature for cell in self.metadata) else (None, None)
+            has_angles = any(cell.kind is UnitKind.ANGLE for cell in self.metadata)
             digits = min((
                 cell.significant_digits for cell in self.metadata if cell.significant_digits is not None
             ), default=None)
@@ -158,9 +171,16 @@ class QuantityMatrixValue:
                 object.__setattr__(self, "metadata", first)
         else:
             raise EngineError(Diagnostic("invalid_matrix_shape", "Число записей единиц не соответствует форме матрицы"))
-        if dimension == DIMENSIONLESS:
+        if (dimension, kind) == SCALAR_CELL.signature:
             raise EngineError(Diagnostic("invalid_quantity_matrix", "Безразмерная матрица использует MatrixValue"))
+        if has_angles and any(
+            self.cell_unit(index).kind is UnitKind.ANGLE and number.is_real is not True
+            for index, number in enumerate(self.matrix)
+        ):
+            raise EngineError(Diagnostic("invalid_quantity_value", "Углы в матрице должны быть действительными"))
         object.__setattr__(self, "homogeneous_dimension", dimension)
+        object.__setattr__(self, "homogeneous_kind", kind)
+        object.__setattr__(self, "has_angles", has_angles)
         object.__setattr__(self, "significant_digits", digits)
 
     @property
@@ -312,7 +332,11 @@ class EvaluationContext:
 
     def physical_signature(self, name: str) -> tuple[Dimension, UnitKind] | None:
         value = self._bindings.get(name)
-        return (value.dimension, value.kind) if isinstance(value, QuantityValue) else None
+        if isinstance(value, QuantityValue):
+            return value.dimension, value.kind
+        if isinstance(value, ScalarValue):
+            return DIMENSIONLESS, UnitKind.LINEAR
+        return None
 
     def with_local(self, name: str, value: Value) -> "EvaluationContext":
         return _LocalContext(self, name, value)

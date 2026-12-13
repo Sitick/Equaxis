@@ -92,7 +92,7 @@ class DocumentFiles(QObject):
         self.window.setWindowModified(self.window.session.is_modified)
 
     def _set_busy(self, busy: bool) -> None:
-        for action in (self.window.new_document_action, self.window.open_document_action,
+        for action in (self.window.new_document_action, self.window.open_document_action, self.window.open_in_new_window_action,
                        self.window.save_document_action, self.window.save_as_action,
                        self.window.print_preview_action, self.window.export_pdf_action, self.window.print_action):
             action.setEnabled(not busy)
@@ -174,14 +174,14 @@ class DocumentFiles(QObject):
 
     def new(self) -> None:
         if not self.busy:
-            # Ctrl+N has always opened an independent blank window.
-            self._proceed(self.window.new_document_window)
+            self.window.new_document_window()
 
     def _choose_open(self) -> str:
         return QFileDialog.getOpenFileName(self.window, "Открыть документ",
                                            str(self.path.parent) if self.path else "", _FILTER)[0]
 
-    def open(self, path: str | Path | None = None, *, recent: bool = False, finished=None) -> None:
+    def open(self, path: str | Path | None = None, *, recent: bool = False, new_window: bool = False,
+             finished=None) -> None:
         if self.busy:
             return
         path = path or self._choose_open()
@@ -190,9 +190,9 @@ class DocumentFiles(QObject):
         path = _absolute(path)
         session = self.window.session
         self._start(partial(load_file_versioned, path),
-                    partial(self._opened, path, session, recent, finished), "Открытие документа…")
+                    partial(self._opened, path, session, recent, new_window, finished), "Открытие документа…")
 
-    def _opened(self, path, session, recent, finished, result, error) -> None:
+    def _opened(self, path, session, recent, new_window, finished, result, error) -> None:
         if self.window.session is not session:
             return
         if error is not None:
@@ -203,6 +203,13 @@ class DocumentFiles(QObject):
                     self._write_recents([item for item in self.recents() if _absolute(item) != path])
             else:
                 self._show_error("Не удалось открыть документ", error)
+            if finished is not None:
+                finished()
+            return
+        if new_window:
+            document, revision = result
+            self._remember(path)
+            self.window.new_document_window(document=document, path=path, revision=revision)
             if finished is not None:
                 finished()
             return
@@ -250,7 +257,8 @@ class DocumentFiles(QObject):
                 controller.active, controller.phase, controller.last_reply)
 
     def _prepare_print(self) -> PrintDocument:
-        return self.window.calculation.prepare_print_document(self.window.document, annotate_issues=True)
+        document = self.window.view.print_snapshot(self.window.document)
+        return self.window.calculation.prepare_print_document(document, annotate_issues=True)
 
     def preview_print(self) -> None:
         if self.busy:

@@ -32,11 +32,12 @@ class SolveArguments:
     declarations: tuple[Unknown, ...]
     domain: sp.Set
     system: bool
+    symbolic: bool = False
 
 
 def solve_arguments(node: Call) -> SolveArguments:
-    if len(node.arguments) not in (2, 3):
-        fail_limit("argument_count", "solve: ожидается 2 или 3 аргумента", node.span)
+    if len(node.arguments) not in (2, 3, 4):
+        fail_limit("argument_count", "solve: ожидается от 2 до 4 аргументов", node.span)
     first = _ungroup(node.arguments[0])
     system = isinstance(first, MatrixLiteral)
     if system:
@@ -45,12 +46,18 @@ def solve_arguments(node: Call) -> SolveArguments:
         equation, declaration = _equation_arguments(node)
         equations, declarations = (equation,), (declaration,)
     domain = sp.S.Reals
-    if len(node.arguments) == 3:
-        marker = node.arguments[2]
+    modifiers = node.arguments[2:]
+    symbolic = bool(modifiers and modifiers[0] == Name("symbolic"))
+    if symbolic:
+        modifiers = modifiers[1:]
+    if len(modifiers) > 1:
+        fail_limit("argument_count", "solve: четвёртый аргумент доступен в режиме symbolic", node.span)
+    if modifiers:
+        marker, = modifiers
         if not isinstance(marker, Name) or marker.identifier not in _DOMAINS:
             fail_limit("solve_invalid_domain", "solve: область решения должна быть real или complex", marker.span)
         domain = _DOMAINS[marker.identifier]
-    return SolveArguments(equations, declarations, domain, system)
+    return SolveArguments(equations, declarations, domain, system, symbolic)
 
 
 @dataclass(frozen=True)

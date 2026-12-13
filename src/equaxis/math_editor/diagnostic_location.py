@@ -11,6 +11,24 @@ from equaxis.units.parser import UnitSyntax, offset_unit_span, parse_unit_syntax
 from .model import Address, ConversionResult
 
 
+def diagnostic_text(diagnostic: Diagnostic, source: str = "") -> str:
+    parts = [diagnostic.message]
+    span = diagnostic.span
+    if span is not None and 0 <= span.start < span.end <= len(source):
+        fragment = " ".join(source[span.start:min(span.end, span.start + 100)].split())
+        if fragment and fragment not in diagnostic.message:
+            suffix = "…" if span.end - span.start > 100 else ""
+            parts.append(f"Фрагмент «{fragment}{suffix}»")
+    hint = {
+        "undefined_name": "Проверьте написание имени и его определение выше по порядку вычисления.",
+        "missing_element": "Заполните отмеченное поле.",
+        "incomplete_text": "Завершите ввод в отмеченной позиции.",
+    }.get(diagnostic.code)
+    if hint:
+        parts.append(hint)
+    return "\n".join(parts)
+
+
 def unit_syntax_diagnostic(statement: Statement) -> Diagnostic | None:
     pending = [statement]
     while pending:

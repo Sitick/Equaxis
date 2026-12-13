@@ -12,7 +12,7 @@ from .diagnostics import Diagnostic, EngineError
 from .formatting import _format_quantity, _format_quantity_matrix, _quantity_matrix_units, format_matrix, format_value
 from .isolated import IsolatedResult, IsolatedStatus, MatrixCellPresentation, MatrixPresentation, PresentationKind
 from .limits import EvaluationBudget, fail_limit
-from .matrix_display import CellUnits, MatrixDisplayUnits, compatible_cell_units, linear_display_unit, unit_source
+from .matrix_display import CellUnits, MatrixDisplayUnits, compatible_cell_units, matrix_display_unit, unit_source
 from .presentation import NumericPresentation, QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, UnitPresentation
 from .quantity_matrix_arithmetic import QuantityMatrixArithmetic
 from .settings import ComputationMode, DisplaySettings
@@ -106,8 +106,9 @@ def _quantity_matrix(
         rows, cols = (1, len(indices)) if value.rows == 1 else (len(indices), 1)
     matrix = QuantityMatrixPresentation(rows, cols, cells, common)
     dimension = value.homogeneous_dimension
+    default = unit_source(selection.default, dimension, value.homogeneous_kind) if dimension is not None else None
     return replace(result, text=text, kind=PresentationKind.QUANTITY_MATRIX, quantity_matrix=matrix,
-                   dimension=dimension, matrix_default_unit=unit_source(selection.default, dimension) if dimension else None)
+                   dimension=dimension, matrix_default_unit=default)
 
 
 def _with_display_unit(value: Value, source: str, registry: UnitRegistry, budget: EvaluationBudget) -> Value:
@@ -135,11 +136,12 @@ def _format_unit_choice(
     if cell_units:
         if isinstance(value, QuantityMatrixValue):
             overrides, discarded = compatible_cell_units(
-                value.shape, lambda index: value.cell_unit(index).dimension, cell_units, registry, budget,
+                value.shape, lambda index: value.cell_unit(index).signature, cell_units, registry, budget,
             )
         elif isinstance(value, SymbolicMatrix):
             overrides, discarded = compatible_cell_units(
-                value.shape, lambda index: value.cells[index].dimension, cell_units, registry, budget,
+                value.shape, lambda index: (value.cells[index].dimension, value.cells[index].kind),
+                cell_units, registry, budget,
             )
         else:
             discarded = tuple((row, col) for row, col, _ in cell_units)
@@ -199,9 +201,9 @@ def _format_unit_choice(
 def _symbolic_matrix(value, active, requested, registry, display, result, budget, overrides):
     base = display.unit_mode == "base"
     first = value.cells[0]
-    dimension = first.dimension
-    if (dimension is None or dimension.is_dimensionless
-            or any(cell.dimension != dimension for cell in value.cells)):
+    dimension, kind = first.dimension, first.kind
+    if (dimension is None or dimension.is_dimensionless and kind is UnitKind.LINEAR
+            or any((cell.dimension, cell.kind) != (dimension, kind) for cell in value.cells)):
         dimension = None
     target = None
     issue = None
@@ -210,22 +212,23 @@ def _symbolic_matrix(value, active, requested, registry, display, result, budget
             try:
                 if dimension is None:
                     fail_limit("incompatible_dimensions", "Смешанная матрица не имеет общей единицы результата")
-                target = linear_display_unit(requested, dimension, registry, budget)
+                target = matrix_display_unit(requested, dimension, registry, budget, kind=kind)
             except EngineError as error:
                 issue = error.diagnostic
                 requested = active if dimension is not None else None
                 if requested is not None:
-                    target = linear_display_unit(requested, dimension, registry, budget)
+                    target = matrix_display_unit(requested, dimension, registry, budget, kind=kind)
         default = target
         if default is None and dimension is not None and not base:
-            default = first.preferred_unit or SI_REGISTRY.coherent_display_unit(dimension, UnitKind.LINEAR)
-        units = MatrixDisplayUnits.select(dimension, len(value.cells), default, overrides)
+            default = first.preferred_unit or SI_REGISTRY.coherent_display_unit(dimension, kind)
+        units = MatrixDisplayUnits.select(dimension, len(value.cells), default, overrides, kind=kind)
         text, symbolic, preview = symbolic_matrix_presentation(value, budget, base=base, units=units)
     except EngineError as error:
         return replace(result, status=IsolatedStatus.FORMAT_ERROR, diagnostic=error.diagnostic), value, None
     return replace(result, text=text, symbolic=symbolic, kind=PresentationKind.SYMBOLIC,
                    approximate=value.approximate, vector_preview=preview, unit_issue=issue,
-                   dimension=dimension, matrix_default_unit=unit_source(default, dimension) if dimension else None), value, requested
+                   dimension=dimension,
+                   matrix_default_unit=unit_source(default, dimension, kind) if dimension is not None else None), value, requested
 
 
 def _number_presentation(number: Expr, text: str, display: DisplaySettings) -> MatrixCellPresentation:

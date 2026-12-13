@@ -11,9 +11,11 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.representer import SafeRepresenter
 
+from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.worksheet import MathRegion, TextRegion, Worksheet
 from equaxis.worksheet.model import Region
-from equaxis.worksheet.plot import PlotRegion, VariableSeries, VectorSeries, migrate_vector_series, named_curves, plot_fields
+from equaxis.worksheet.image import ImageRegion
+from equaxis.worksheet.plot import PlotRegion, PlotViewState, VariableSeries, VectorSeries, migrate_vector_series, named_curves, plot_fields
 
 from ._yaml import Node, field_path
 from .atomic import atomic_write
@@ -21,7 +23,7 @@ from .errors import DocumentError, DocumentErrorCode as Code
 from .limits import MAX_FILE_BYTES, MAX_REGIONS, MAX_YAML_DEPTH, MAX_YAML_NODES
 from .loader import _check_worker_request, _file_too_large, file_revision
 from .revision import FileRevision
-from .schema import SCHEMA_VERSION, _DISPLAY, _REGION_DISPLAY, _TEXT_STYLE, restore_worksheet, validate_schema
+from .schema import _DISPLAY, _REGION_DISPLAY, _TEXT_STYLE, restore_worksheet, validate_schema
 
 
 class _Quoted(str):
@@ -49,6 +51,8 @@ def _region_fields(region: Region) -> dict:
     data = {"id": region.id, "type": region.kind, "position": asdict(region.position)}
     if isinstance(region, MathRegion):
         data.update({"source": region.source} if region.draft is None else {"draft": region.draft_source()})
+        if not region.enabled:
+            data["enabled"] = False
         if region.structured_solvers:
             data["structured_solvers"] = list(region.structured_solvers)
         if region.display != _REGION_DISPLAY:
@@ -59,6 +63,8 @@ def _region_fields(region: Region) -> dict:
                 data["display"]["cell_units"] = [
                     {"row": row, "col": col, "unit": unit} for row, col, unit in region.display.cell_units
                 ]
+            if region.display.vector_orientation != VectorOrientation.BY_SHAPE:
+                data["display"]["vector_orientation"] = region.display.vector_orientation.value
     elif isinstance(region, TextRegion):
         if region.width_mm != 120:
             data["width_mm"] = region.width_mm
@@ -71,6 +77,8 @@ def _region_fields(region: Region) -> dict:
         ]
     elif isinstance(region, PlotRegion):
         data.update(plot_fields(region))
+    elif isinstance(region, ImageRegion):
+        data.update(width_mm=region.width_mm, data=region.image.encode())
     else:
         raise ValueError("Неподдерживаемый тип области")
     return data
@@ -123,7 +131,18 @@ def _persistent_fields(worksheet: Worksheet) -> dict:
                 raise DocumentError(Code.INVALID_MODEL, str(error), path=f"$.regions[{index}]") from error
     if mode != "exact":
         calculation["mode"] = mode.value
-    return {"version": SCHEMA_VERSION, "title": worksheet.title, "settings": settings, "regions": regions()}
+    version = 18
+    for region in worksheet.math_regions:
+        if not region.enabled:
+            version = 20
+            break
+        if region.display.vector_orientation != VectorOrientation.BY_SHAPE:
+            version = 19
+    if any(isinstance(region, PlotRegion) and region.view_state != PlotViewState() for region in worksheet.regions):
+        version = 21
+    if any(isinstance(region, ImageRegion) for region in worksheet.regions):
+        version = 22
+    return {"version": version, "title": worksheet.title, "settings": settings, "regions": regions()}
 
 
 def _checked_projection(worksheet: Worksheet) -> Node:

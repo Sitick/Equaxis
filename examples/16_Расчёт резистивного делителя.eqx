@@ -1,0 +1,126 @@
+version: 18
+title: "Расчёт резистивного делителя"
+settings:
+  calculation:
+    precision: 15
+    max_vector_elements: 10000
+  row_height_mm: 5.0
+  display:
+    decimal_places: 6
+    trim_zeros: true
+    decimal_separator: "."
+    number_format: "auto"
+    compact_complex: false
+    unit_mode: "derived"
+    auto_prefixes: false
+  text_defaults:
+    family: "Sans Serif"
+    size_pt: 12
+    bold: false
+    italic: false
+    underline: false
+    strike: false
+    color: "auto"
+  grid:
+    step_mm: 5.0
+  pages:
+    paper: "A4"
+    width_mm: 210
+    height_mm: 297
+    orientation: "portrait"
+    margins:
+      left: 15
+      top: 15
+      right: 15
+      bottom: 15
+    origin:
+      x_mm: 0
+      y_mm: 0
+regions:
+- id: "ec8b9a26-7961-479b-8127-3651dfec091b"
+  type: "text"
+  position:
+    x_mm: 22
+    y_mm: 20
+  width_mm: 164
+  paragraphs:
+  - runs:
+    - text: "Расчёт резистивного делителя. Источник идеален, нагрузка подключена через измеритель с высоким входным сопротивлением."
+- id: "18dd424a-fb4c-49c2-81c5-ea93e58547e9"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 38
+  source: "R1 := 56{kohm}"
+- id: "ef8ea4b8-ec4c-4671-8ce7-aecd2ca1cc95"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 48
+  source: "R2 := 12{kohm}"
+- id: "9447dc7c-3df7-4df2-90d1-a99760e51b35"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 58
+  source: "Uin := 12{V}"
+- id: "0c2700a0-8e3a-473e-b033-ec0d309bf845"
+  type: "text"
+  position:
+    x_mm: 22
+    y_mm: 71
+  width_mm: 164
+  paragraphs:
+  - runs:
+    - text: "Прямой расчёт. Выходное напряжение снимается с нижнего резистора R2."
+- id: "9af7024f-a406-4cce-8ffd-27eb5281cbe6"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 90
+  source: "Uout := Uin*R2/(R1+R2) ="
+- id: "b4178d2b-ec18-40ea-98ab-536840dfb400"
+  type: "text"
+  position:
+    x_mm: 22
+    y_mm: 109
+  width_mm: 164
+  paragraphs:
+  - runs:
+    - text: "Обратный расчёт. Восстанавливаем входное напряжение по выходному."
+- id: "3521384b-4708-428d-bf87-de32695b7fee"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 128
+  source: "solve(Uout==E*R2/(R1+R2),E{V}) ->"
+- id: "64587cf3-af75-40d1-81a8-b59751ddfd25"
+  type: "text"
+  position:
+    x_mm: 22
+    y_mm: 145
+  width_mm: 164
+  paragraphs:
+  - runs:
+    - text: "Подбор. Для выхода 3 В с прежним R2 найдём верхнее сопротивление Rt."
+- id: "8f9ba736-ef22-4bbc-a0c0-ac1836ec03de"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 164
+  source: "solve(3{V}==Uin*R2/(Rt+R2),Rt{kohm}) ->"
+- id: "f414e9c8-df7c-4bcb-a051-9d61f99ae894"
+  type: "text"
+  position:
+    x_mm: 22
+    y_mm: 185
+  width_mm: 164
+  paragraphs:
+  - runs:
+    - text: "Буквенное решение. Uout, R1 и R2 остаются параметрами. Условия применимости следуют из знаменателей и коэффициента при Uin."
+- id: "149a3bb7-0c94-49fd-ae11-726436341037"
+  type: "math"
+  position:
+    x_mm: 22
+    y_mm: 206
+  source: "solve(Uout==Uin*R2/(R1+R2),Uin,symbolic) ->"

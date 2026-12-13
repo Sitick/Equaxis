@@ -19,6 +19,7 @@ from .renderer import paint_diagnostic, paint_layout
 class FormulaWidget(QWidget):
     diagnostic_changed = Signal(object)
     _margin = 16
+    _edit_units: Address | None = None
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -67,7 +68,7 @@ class FormulaWidget(QWidget):
         self._node = None
         self._preview_issue = None
         try:
-            self._box = layout_editable(expression, self.font(), self)
+            self._box = layout_editable(expression, self.font(), self, edit_units=self._edit_units)
         except EngineError as error:
             self._box = None
             self._editable = None
@@ -105,7 +106,7 @@ class FormulaWidget(QWidget):
                 self._box = layout_expression(node, self.font(), self)
                 self._update_size()
             elif (expression := getattr(self, "_editable", None)) is not None:
-                self._box = layout_editable(expression, self.font(), self)
+                self._box = layout_editable(expression, self.font(), self, edit_units=self._edit_units)
                 self._update_size()
 
     def _formula_transform(self) -> QTransform:

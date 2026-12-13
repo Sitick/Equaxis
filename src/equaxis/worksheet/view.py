@@ -1,14 +1,16 @@
 """Lightweight formula items; one shared editor is owned by the application."""
 
+from dataclasses import replace
 from math import isclose
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, Signal, QTimer
+from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QTransform, QKeySequence
-from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView, QWidget, QGraphicsProxyWidget
+from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QToolTip, QWidget, QGraphicsProxyWidget
 
 from equaxis.engine import EngineError
 from equaxis.math_editor.cursor_layout import CursorGeometry
+from equaxis.math_editor.diagnostic_location import diagnostic_text
 from equaxis.math_editor.layout import LayoutBox, layout_editable, layout_result, region_at, result_matrix_cell_at
 from equaxis.math_editor.model import solver_address
 from equaxis.math_editor.renderer import paint_layout, paint_diagnostic
@@ -17,6 +19,8 @@ from .model import Worksheet
 from .regions import MathRegion
 from .plot import PlotRegion
 from .plot_item import VectorPlotItem
+from .image import ImageRegion
+from .image_item import ImageItem
 from .regions import Position
 from .settings import GridSettings, MAX_COORDINATE_MM
 from .geometry import DISPLAY_UNITS_PER_MM, MIN_ZOOM, MAX_ZOOM, snap_position, validate_zoom, visible_grid
@@ -27,6 +31,7 @@ from .text_item import TextItem
 from .page_overlay import PageOverlay
 
 MM_PER_UNIT = 1 / DISPLAY_UNITS_PER_MM
+DISABLED_CALCULATION = "Вычисление отключено"
 
 
 def formula_font() -> QFont:
@@ -47,15 +52,20 @@ class FormulaItem(QGraphicsItem):
         self.calculation = RegionResult(region.id)
         self.result_box = None
         self.result_origin = QPointF()
+        self._disabled_hint: QGraphicsRectItem | None = None
         self.set_region(region, box)
 
     def set_region(self, region: MathRegion, box: LayoutBox | None = None) -> None:
         self.prepareGeometryChange()
+        source_changed = (region.source, region.draft) != (self.region.source, self.region.draft)
+        orientation_changed = region.display.vector_orientation != self.region.display.vector_orientation
+        enabled_changed = region.enabled != self.region.enabled
+        if source_changed and self.calculation.phase in (ResultPhase.SUCCESS, ResultPhase.ERROR, ResultPhase.INCOMPLETE):
+            self.calculation = replace(self.calculation, phase=ResultPhase.STALE, address=None)
         if box is not None:
             self.box = box
             self.source_diagnostic = None
-        elif (self.box is None or region.source != self.region.source or region.draft != self.region.draft
-              or region.structured_solvers != self.region.structured_solvers):
+        elif self.box is None or source_changed or region.structured_solvers != self.region.structured_solvers:
             try:
                 self.box = layout_editable(region.tree, formula_font())
                 self.source_diagnostic = None
@@ -63,13 +73,28 @@ class FormulaItem(QGraphicsItem):
                 self.box = None
                 self.source_diagnostic = error.diagnostic
         self.region = region
-        self.result_origin = self._result_origin()
+        if not region.enabled and not self.paper and self._disabled_hint is None:
+            self._disabled_hint = QGraphicsRectItem(self)
+            self._disabled_hint.setPen(QPen(Qt.PenStyle.NoPen))
+            self._disabled_hint.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self._disabled_hint.setToolTip(DISABLED_CALCULATION)
+        if self._disabled_hint is not None:
+            self._disabled_hint.setRect(self._disabled_icon_rect())
+            self._disabled_hint.setVisible(not region.enabled)
+        if enabled_changed:
+            self.set_calculation(RegionResult(region.id))
+        elif source_changed or orientation_changed:
+            self.set_calculation(self.calculation, relayout=orientation_changed)
+        else:
+            self.result_origin = self._result_origin()
         self.setPos(region.position.x_mm, region.position.y_mm)
-        self.setToolTip(f"{region.source or 'Незавершённая формула'}\n{self.issue or 'Двойной щелчок: редактировать'}")
+        self._update_tooltip()
         self.update()
 
     @property
     def issue(self) -> str:
+        if not self.region.enabled and self.source_diagnostic:
+            return self.region.source
         return self.source_diagnostic.message if self.source_diagnostic else ""
 
     def _issue_font(self) -> QFont:
@@ -77,15 +102,25 @@ class FormulaItem(QGraphicsItem):
         font.setPixelSize(14)
         return font
 
-    def boundingRect(self) -> QRectF:
+    def _source_rect(self) -> QRectF:
         if self.box is None:
             if self.paper:
                 metrics = QFontMetricsF(self._issue_font())
                 return QRectF(0, 0, (metrics.horizontalAdvance(self.issue) + 4) * MM_PER_UNIT,
                               metrics.height() * MM_PER_UNIT)
             return QRectF(0, 0, 80, 10)
-        source = QRectF(0, 0, self.box.width * MM_PER_UNIT, self.box.height * MM_PER_UNIT)
-        return source.united(self.result_rect())
+        return QRectF(0, 0, self.box.width * MM_PER_UNIT, self.box.height * MM_PER_UNIT)
+
+    def _disabled_icon_rect(self) -> QRectF:
+        source = self._source_rect()
+        size = 10 * MM_PER_UNIT
+        return QRectF(source.right() + 4 * MM_PER_UNIT, source.center().y() - size / 2, size, size)
+
+    def boundingRect(self) -> QRectF:
+        source = self._source_rect()
+        if self.region.enabled:
+            return source.united(self.result_rect())
+        return source.united(self._disabled_icon_rect())
 
     def result_rect(self) -> QRectF:
         if self.result_box is None:
@@ -118,7 +153,9 @@ class FormulaItem(QGraphicsItem):
             return QPointF(self.box.width + 8, self.box.baseline - self.result_box.baseline)
         return QPointF()
 
-    def set_calculation(self, record: RegionResult) -> None:
+    def set_calculation(self, record: RegionResult, *, relayout: bool = False) -> None:
+        if not self.region.enabled:
+            record = RegionResult(self.region.id)
         previous = self.calculation
         symbolic = self.region.symbolic_result
         if self.region.draft is None:
@@ -134,35 +171,63 @@ class FormulaItem(QGraphicsItem):
         if visible_result and symbolic is not None and record.phase in (ResultPhase.STALE, ResultPhase.RUNNING):
             visible_result = symbolic.transformation is None and not record.presentation.symbolic.transformed
         origin = self._result_origin()
-        if record == previous and self.result_origin == origin and (self.result_box is not None) == visible_result:
+        visibility_changed = (self.result_box is not None) != visible_result
+        if not relayout and record == previous and self.result_origin == origin and not visibility_changed:
             return
         self.prepareGeometryChange()
         self.calculation = record
-        if record.presentation != previous.presentation or record.show_result != previous.show_result or (self.result_box is not None) != visible_result:
-            self.result_box = (layout_result(record.presentation, formula_font(), None if self.paper else self.view)
-                if visible_result else None)
+        if relayout or record.presentation != previous.presentation or visibility_changed:
+            self.result_box = (
+                layout_result(record.presentation, formula_font(), None if self.paper else self.view,
+                              orientation=self.region.display.vector_orientation)
+                if visible_result else None
+            )
         self.result_origin = self._result_origin()
-        phase = {ResultPhase.NOT_CALCULATED: "Не вычислено", ResultPhase.RUNNING: "Вычисляется",
-                 ResultPhase.SUCCESS: "Вычислено", ResultPhase.ERROR: "Ошибка", ResultPhase.INCOMPLETE: "Незавершённое выражение",
-                 ResultPhase.STALE: "Устаревший результат — F9 для пересчёта"}[record.phase]
-        diagnostic = record.presentation.diagnostic or record.presentation.unit_issue if record.presentation else None
-        detail = diagnostic.message if diagnostic else record.presentation.missing_elements_text if record.presentation else ""
-        if visible_result and record.presentation.symbolic_notice:
-            detail = "\n".join(filter(None, (detail, record.presentation.symbolic_notice)))
-        if visible_result and record.presentation.approximate:
-            notice = "Результат содержит приближённые значения, в том числе из предыдущих формул."
-            detail = f"{detail}\n{notice}" if detail else notice
-        self.setToolTip(f"{self.region.source or 'Черновик'}\n{phase}" + (f"\n{detail}" if detail else ""))
+        self._update_tooltip()
         self.update()
+
+    def _update_tooltip(self) -> None:
+        record = self.calculation
+        source = self.region.source
+        parts = [source or "Незавершённая формула"]
+        diagnostic = self.source_diagnostic or record.current_diagnostic
+        if self.region.enabled and diagnostic is not None:
+            parts.append(diagnostic_text(diagnostic, source))
+        elif self.region.enabled:
+            parts.append({
+                ResultPhase.NOT_CALCULATED: "Двойной щелчок: редактировать",
+                ResultPhase.RUNNING: "Вычисляется",
+                ResultPhase.SUCCESS: "Вычислено",
+                ResultPhase.ERROR: "Ошибка",
+                ResultPhase.INCOMPLETE: "Незавершённое выражение",
+                ResultPhase.STALE: "Устаревший результат — F9 для пересчёта",
+                ResultPhase.STOPPED: "Вычисление остановлено",
+            }[record.phase])
+        if record.phase == ResultPhase.SUCCESS and record.presentation is not None:
+            parts.append(record.presentation.missing_elements_text)
+            if self.result_box is not None:
+                parts.append(record.presentation.symbolic_notice)
+                if record.presentation.approximate:
+                    parts.append("Результат содержит приближённые значения, в том числе из предыдущих формул.")
+        tip = "\n".join(filter(None, parts))
+        if self.toolTip() != tip and QToolTip.isVisible() and QToolTip.text() == self.toolTip():
+            QToolTip.hideText()
+        self.setToolTip(tip)
 
     def paint(self, painter: QPainter, option, widget: QWidget | None = None) -> None:
         color = self.view.palette().color(QPalette.ColorRole.Text)
+        if not self.region.enabled:
+            color = self.view.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+            icon = self._disabled_icon_rect()
+            for offset in (2, 6):
+                painter.fillRect(QRectF(icon.left() + offset * MM_PER_UNIT, icon.top() + MM_PER_UNIT,
+                                        2 * MM_PER_UNIT, 8 * MM_PER_UNIT), color)
         if self.box is None:
             painter.save()
             painter.scale(MM_PER_UNIT, MM_PER_UNIT)
             painter.setFont(self._issue_font())
             painter.setPen(color)
-            bounds = self.boundingRect()
+            bounds = self._source_rect()
             rect = QRectF(2, 0, bounds.width() / MM_PER_UNIT - 4, bounds.height() / MM_PER_UNIT)
             message = (self.issue if self.paper else
                        painter.fontMetrics().elidedText(self.issue, Qt.TextElideMode.ElideRight, int(rect.width())))
@@ -186,6 +251,7 @@ class FormulaItem(QGraphicsItem):
 
 class WorksheetView(QGraphicsView):
     resize_started = Signal(str)
+    plot_view_changed = Signal(str, object)
     resize_previewed = Signal(float, float, bool)
     resize_finished = Signal()
     results_applied = Signal()
@@ -251,7 +317,7 @@ class WorksheetView(QGraphicsView):
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
         self.setTransform(QTransform.fromScale(DISPLAY_UNITS_PER_MM, DISPLAY_UNITS_PER_MM))
-        self.items_by_id: dict[str, FormulaItem | TextItem | VectorPlotItem] = {}
+        self.items_by_id: dict[str, FormulaItem | TextItem | VectorPlotItem | ImageItem] = {}
         self.setSceneRect(-100, -100, 410, 497)
         self.set_document(document)
         self._ready = True
@@ -324,6 +390,8 @@ class WorksheetView(QGraphicsView):
             else:
                 if isinstance(region, PlotRegion):
                     item = VectorPlotItem(region, self)
+                elif isinstance(region, ImageRegion):
+                    item = ImageItem(region, self)
                 else:
                     item_type = TextItem if isinstance(region, TextRegion) else FormulaItem
                     item = item_type(region, self, active_box if region.id == self.active_id else None)
@@ -416,6 +484,10 @@ class WorksheetView(QGraphicsView):
             self.selected_id, self.active_id, self.insertion, self.selected_ids, self.insertion_bypass,
         ):
             return
+        if self.active_id != active:
+            previous = self.items_by_id.get(self.active_id)
+            if isinstance(previous, FormulaItem) and previous.box is not None and previous.box.unit_aliases == "source":
+                self.update_region(previous.region, layout_editable(previous.region.tree, formula_font()))
         self.selected_id, self.active_id, self.insertion = selected, active, insertion
         self.selected_ids = selected_ids
         self.insertion_bypass = bypass
@@ -432,7 +504,9 @@ class WorksheetView(QGraphicsView):
         self._drag_point = None
         self._press_region = None
         self._gesture = None
-        self._plot_pan = None
+        pan, self._plot_pan = self._plot_pan, None
+        if pan is not None:
+            pan[0].commit_view_ranges()
         self.rubber_band = None
         self._collapse_on_release = False
         self.viewport().unsetCursor()
@@ -449,6 +523,10 @@ class WorksheetView(QGraphicsView):
         item.set_region(region, box)
         self._set_working_rect(self.sceneRect().united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100)))
         self.viewport().update(damage.united(self._region_damage(item)))
+
+    def print_snapshot(self, document: Worksheet) -> Worksheet:
+        plots = {key: item.print_region() for key, item in self.items_by_id.items() if isinstance(item, VectorPlotItem)}
+        return replace(document, regions=tuple(plots.get(region.id, region) for region in document.regions))
 
     def home(self) -> None:
         self.center_document(QPointF(self.viewport().width() / self.transform().m11() / 2 - 10,
@@ -581,7 +659,7 @@ class WorksheetView(QGraphicsView):
     def region_item_at(self, point):
         item = self.itemAt(point)
         while item is not None:
-            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem)):
+            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem, ImageItem)):
                 return item
             item = item.parentItem()
         return None
@@ -652,7 +730,7 @@ class WorksheetView(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton:
             for identifier in ((self.active_id,) if self.active_id else self.selected_ids):
                 selected = self.items_by_id.get(identifier)
-                if isinstance(selected, (TextItem, VectorPlotItem)) and self.resize_handle(selected).contains(self.document_point(event.position())):
+                if isinstance(selected, (TextItem, VectorPlotItem, ImageItem)) and self.resize_handle(selected).contains(self.document_point(event.position())):
                     self.prepare_gesture.emit()
                     self._hover_plot_at(None)
                     self._press_scene = selected.scenePos()
@@ -777,7 +855,7 @@ class WorksheetView(QGraphicsView):
                 pen.setStyle(Qt.PenStyle.DashLine)
                 painter.setPen(pen)
             painter.drawRect(self.items_by_id[identifier].sceneBoundingRect().adjusted(-3 / scale, -3 / scale, 3 / scale, 3 / scale))
-            if isinstance(self.items_by_id[identifier], (TextItem, VectorPlotItem)):
+            if isinstance(self.items_by_id[identifier], (TextItem, VectorPlotItem, ImageItem)):
                 painter.fillRect(self.resize_handle(self.items_by_id[identifier]),color)
         if self.rubber_band is not None:
             pen.setStyle(Qt.PenStyle.DashLine)
@@ -787,11 +865,11 @@ class WorksheetView(QGraphicsView):
         pen.setWidthF(3)
         painter.setPen(pen)
         visible = self.items(self.viewport().rect())
-        self.page_overlay.paint_warnings(painter, (item for item in visible if isinstance(item, (FormulaItem, TextItem, VectorPlotItem))),
+        self.page_overlay.paint_warnings(painter, (item for item in visible if isinstance(item, (FormulaItem, TextItem, VectorPlotItem, ImageItem))),
                                          self.palette(), scale)
         for item in visible:
             if isinstance(item, FormulaItem) and item.region.draft is not None:
-                painter.drawPoint(item.sceneBoundingRect().topRight() + QPointF(3 / scale, -3 / scale))
+                painter.drawPoint(self._draft_marker(item))
         painter.save()
         painter.resetTransform()
         font = QFont()
@@ -806,11 +884,34 @@ class WorksheetView(QGraphicsView):
             phase = item.calculation.phase
             if isinstance(item, FormulaItem) and phase in (ResultPhase.ERROR, ResultPhase.STALE, ResultPhase.RUNNING):
                 painter.setPen(QColor("#cf6a45") if phase == ResultPhase.ERROR else self.palette().color(QPalette.ColorRole.PlaceholderText))
-                painter.drawText(point.x() - 10, point.y() + 8, "!" if phase == ResultPhase.ERROR else "↻" if phase == ResultPhase.STALE else "…")
+                painter.drawText(self._status_marker(item),
+                                 "!" if phase == ResultPhase.ERROR else "↻" if phase == ResultPhase.STALE else "…")
             if self.show_calculation_order:
                 painter.setPen(self.palette().color(QPalette.ColorRole.Highlight))
                 painter.drawText(point.x() - 18, point.y() - 4, str(self.order_numbers.get(item.region.id, "")))
         painter.restore()
+
+    def _status_marker(self, item: FormulaItem) -> QPoint:
+        return self.mapFromScene(item.scenePos()) + QPoint(-10, 8)
+
+    def _draft_marker(self, item: FormulaItem) -> QPointF:
+        scale = self.transform().m11()
+        return item.sceneBoundingRect().topRight() + QPointF(3 / scale, -3 / scale)
+
+    def _diagnostic_marker_at(self, point: QPoint) -> FormulaItem | None:
+        neighborhood = QRect(point - QPoint(14, 14), point + QPoint(14, 14))
+        for item in self.items(neighborhood):
+            if not isinstance(item, FormulaItem) or item.calculation.current_diagnostic is None:
+                continue
+            if item.calculation.phase == ResultPhase.ERROR:
+                pos = self._status_marker(item)
+                if QRect(pos.x() - 2, pos.y() - 11, 9, 14).contains(point):
+                    return item
+            if item.region.draft is not None:
+                pos = self.mapFromScene(self._draft_marker(item))
+                if (pos - point).manhattanLength() <= 5:
+                    return item
+        return None
 
     def mouseMoveEvent(self, event) -> None:
         if self._gesture == 'resize':
@@ -868,6 +969,7 @@ class WorksheetView(QGraphicsView):
                 plot, before = self._plot_pan
                 if event.position() != before:
                     plot.pan_between(before, event.position())
+                plot.commit_view_ranges()
             self._plot_pan = None
             self._pan_point = None
             self._hover_plot_at(event.position())
@@ -908,7 +1010,7 @@ class WorksheetView(QGraphicsView):
         contained = current.x() >= self._press_scene.x()
         found = []
         for item in self.scene().items(self.rubber_band):
-            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem)):
+            if isinstance(item, (FormulaItem, TextItem, VectorPlotItem, ImageItem)):
                 bounds = item.sceneBoundingRect()
                 if self.rubber_band.contains(bounds) if contained else self.rubber_band.intersects(bounds):
                     found.append(item.region.id)
@@ -925,7 +1027,7 @@ class WorksheetView(QGraphicsView):
     def resize_handle(self,item):
         bounds = item.sceneBoundingRect()
         radius = 4/self.transform().m11()
-        y = bounds.bottom() if isinstance(item, VectorPlotItem) else bounds.center().y()
+        y = bounds.bottom() if isinstance(item, (VectorPlotItem, ImageItem)) else bounds.center().y()
         return QRectF(bounds.right()-radius,y-radius,2*radius,2*radius)
 
     def _resize_at(self,point,modifiers):
@@ -942,9 +1044,14 @@ class WorksheetView(QGraphicsView):
         return super().event(event)
 
     def viewportEvent(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            if (item := self._diagnostic_marker_at(event.pos())) is not None:
+                QToolTip.showText(event.globalPos(), item.toolTip(), self.viewport())
+                return True
         if event.type() == QEvent.Type.UngrabMouse and getattr(self, "_gesture", None) is not None:
             self.gesture_cancelled.emit()
         if event.type() == QEvent.Type.UngrabMouse and getattr(self, "_plot_pan", None) is not None:
+            self._plot_pan[0].commit_view_ranges()
             self._plot_pan = None
             self.viewport().unsetCursor()
         if event.type() == QEvent.Type.Leave and getattr(self, "_hovered_plot", None) is not None:

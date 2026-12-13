@@ -77,16 +77,18 @@ class CatalogEntry:
     base_identifier: str = ''
     current: bool = False
 
+    @property
+    def spellings(self) -> tuple[str, ...]:
+        return (self.identifier, self.symbol, *self.aliases)
+
     def matches(self, query: str) -> bool:
         query = normalized_query(query)
-        return any(query in symbol for symbol in (self.identifier, self.symbol, *self.aliases)) or (
+        return any(query in symbol for symbol in self.spellings) or (
             query.casefold() in self.title.casefold()
         )
 
     def completes(self, prefix: str) -> bool:
-        return self.identifier != prefix and any(
-            symbol.startswith(prefix) and symbol != prefix for symbol in (self.identifier, self.symbol, *self.aliases)
-        )
+        return any(symbol.startswith(prefix) for symbol in self.spellings)
 
 
 @lru_cache(maxsize=1)
@@ -206,7 +208,8 @@ def unit_completions(prefix: str, entries: tuple[CatalogEntry, ...]) -> tuple[Ca
     prefix = normalized_query(prefix)
     candidates = [entry for entry in entries if "/" not in entry.identifier and "^" not in entry.identifier
                   and entry.completes(prefix)]
-    candidates.sort(key=lambda entry: (not entry.identifier.startswith(prefix), len(entry.identifier), entry.identifier))
+    candidates.sort(key=lambda entry: (prefix not in entry.spellings, not entry.identifier.startswith(prefix),
+                                       len(entry.identifier), entry.identifier))
     return tuple(candidates[:12])
 
 
@@ -229,7 +232,7 @@ def result_unit_source(result: IsolatedResult) -> str:
 def result_unit_kind(result: IsolatedResult, custom: tuple[CatalogUnit, ...]) -> UnitKind:
     if result.quantity is not None:
         return result.quantity.kind
-    if result.symbolic is not None and (source := result_unit_source(result)):
+    if (result.symbolic is not None or result.matrix_default_unit is not None) and (source := result_unit_source(result)):
         try:
             return parse_unit(source, registry=catalog_registry(custom)).kind
         except EngineError:

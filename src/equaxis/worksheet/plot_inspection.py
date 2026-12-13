@@ -16,7 +16,7 @@ class PlotSample:
 
 
 def nearest_sample(curves, target: QPointF, ranges, pixel_size: QSizeF,
-                   *, radius: float | None = None) -> PlotSample | None:
+                   *, radius: float | None = None, x_only: bool = False) -> PlotSample | None:
     """Use actual samples and measure distance in pixels, even on anisotropic axes."""
     import numpy as np
 
@@ -38,6 +38,16 @@ def nearest_sample(curves, target: QPointF, ranges, pixel_size: QSizeF,
         x, y = curve.getOriginalDataset()
         if x is None or not len(x):
             continue
+        if x_only:
+            samples = x if physical is None else physical[:, 0]
+            scale = max(abs(target_x), abs(float(samples.min())), abs(float(samples.max()))) or 1
+            offset = target_x / scale
+            values = samples / scale
+            if not values.min() - 1e-14 <= offset <= values.max() + 1e-14:
+                continue
+            index = np.abs(values - offset).argmin()
+            sample = (x[index], y[index]) if physical is None else physical[index]
+            return PlotSample(curve_id, *map(float, sample))
         if radius is not None:
             nearby = (x >= x_min) & (x <= x_max) & (y >= y_min) & (y <= y_max)
             x, y = x[nearby], y[nearby]

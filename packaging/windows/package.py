@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
 import tomllib
 import zipfile
 
@@ -194,6 +195,7 @@ def build(cache, work, output):
     shutil.copyfile(repo / "LICENSE-EXCEPTION.txt", licenses / "LICENSE-EXCEPTION.txt")
     shutil.copyfile(repo / "THIRD_PARTY_NOTICES.md", licenses / "THIRD_PARTY_NOTICES.md")
     shutil.copyfile(HERE / "Inno-Setup-LICENSE.txt", licenses / "Inno-Setup-LICENSE.txt")
+    shutil.copyfile(HERE / "LibJPEG-turbo-NOTICES.txt", licenses / "LibJPEG-turbo-NOTICES.txt")
     shutil.copyfile(python_root / "LICENSE.txt", licenses / "CPython.txt")
     for wheel in sorted((python_root / "Lib" / "ensurepip" / "_bundled").glob("*.whl")):
         collect_wheel_licenses(wheel, licenses / "ensurepip" / wheel.name)
@@ -348,6 +350,7 @@ def deploy(target):
     if platform.python_version() != manifest["runtime_version"]:
         raise ValueError("Unexpected Python runtime version")
     venv = target / ".venv"
+    print("EQAXIS_PROGRESS venv", flush=True)
     run(sys.executable, "-m", "venv", "--without-pip", venv)
     python = venv / "Scripts" / "python.exe"
     # Resolve Python imports through the same extended path used for writes.
@@ -372,14 +375,28 @@ runpy.run_module("pip", run_name="__main__", alter_sys=True)
         "install", "--prefix", long_path(venv), "--no-index", "--no-deps", "--no-compile", pip_wheel)
     # Keep the real venv executable in entry points while giving pip an
     # extended destination for Qt paths that would otherwise exceed MAX_PATH.
-    pip(python, "install", "--prefix", long_path(venv), "--no-index", "--find-links", HERE / "wheelhouse",
-        "--only-binary=:all:", "--require-hashes", "--no-compile", "-r", HERE / "requirements.lock")
+    locked_files = HERE / "requirements.lock"
+    pins = locked_files.read_text(encoding="ascii").splitlines(keepends=True)
+    dependencies = [line for line in pins if not line.startswith("equaxis[gui]==")]
+    if len(pins) - len(dependencies) != 1:
+        raise ValueError("The package must contain one locked Equaxis wheel")
+    options = ("--prefix", long_path(venv), "--no-index", "--find-links", HERE / "wheelhouse",
+               "--only-binary=:all:", "--require-hashes", "--no-compile")
+    print("EQAXIS_PROGRESS dependencies", flush=True)
+    with TemporaryDirectory(prefix="equaxis-pins-") as directory:
+        dependency_lock = Path(directory) / "dependencies.lock"
+        dependency_lock.write_text("".join(dependencies), encoding="ascii")
+        pip(python, "install", *options, "-r", dependency_lock)
+    print("EQAXIS_PROGRESS application", flush=True)
+    pip(python, "install", *options, "-r", locked_files)
+    print("EQAXIS_PROGRESS verify", flush=True)
     pip(python, "check")
     verify_installation(venv, manifest["distributions"])
     run(python, "-c", """
 import sys
 from pathlib import Path
-from PySide6.QtCore import QLibraryInfo
+from PySide6.QtCore import QCoreApplication, QLibraryInfo
+from PySide6.QtGui import QImageReader
 from PySide6 import QtPrintSupport, QtWidgets
 import equaxis, numpy, pyqtgraph
 
@@ -390,6 +407,9 @@ for module in (equaxis, numpy, pyqtgraph, QtPrintSupport, QtWidgets):
 plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms" / "qwindows.dll"
 if not plugins.is_file() or not any(parent.samefile(root) for parent in plugins.parents):
     raise RuntimeError(f"Missing local Windows platform plugin: {plugins}")
+app = QCoreApplication([])
+if b"jpeg" not in list(map(bytes, QImageReader.supportedImageFormats())):
+    raise RuntimeError("Missing JPEG image decoder")
 """)
     shutil.copytree(HERE / "licenses", long_path(target) / "licenses")
     shutil.copytree(HERE / "examples", long_path(target) / "examples")

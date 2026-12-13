@@ -23,7 +23,7 @@ from .clipboard import (
 )
 from .cursor import (
     Cursor, Position, _at_edge, beginning, calculus_argument_tab, end, local_edge, next_slot, step,
-    matrix_argument_tab, solver_argument_tab, symbolic_argument_tab, vertical_target,
+    matrix_argument_tab, parameters_edge, parameters_owner, solver_argument_tab, symbolic_argument_tab, vertical_target,
 )
 from .cursor_layout import CursorGeometry
 from .editing import CommandResult, EditorState, delete_selection, insert_character
@@ -32,16 +32,17 @@ from .layout import LayoutBox, Placement, layout_result
 from .matrix_editing import MatrixCommand, change_matrix, insert_matrix, matrix_context
 from .model import Address, EditIssue, EditNode, Kind, _limit_issue, cell_index, get_at, matrix_cell, solver_address, toggle_solver_layout
 from .renderer import paint_diagnostic, paint_layout, paint_selection
-from .selection import LinearRange
-from .navigation import horizontal_step, expand_selection
+from .selection import DefinitionParametersRange, LinearRange
+from .navigation import expand_selection, horizontal_step, structural_step
 from .structural import (
-    Command, PunctuationPrefix, delete, execute, finish_limit_directions, insert_derivative, insert_discrete_range, insert_infinite_bound,
+    LOGICAL_INFIX, Command, PunctuationPrefix, delete, execute, finish_limit_directions, insert_derivative,
+    insert_discrete_range, insert_infinite_bound, logical_word,
     insert_integral, insert_limit, insert_transformation_call, is_punctuation, punctuation, set_result_operator,
-    toggle_vectorize_undefined, vectorize_address,
+    remove_vectorization, toggle_vectorize_undefined, vectorize_address,
 )
 from .vectorization_ui import VECTORIZATION_WITH_GAPS
 from .unit_catalog import unit_catalog, unit_completions
-from .unit_editing import complete_unit_token, declare_unit, insert_constant, insert_unit, type_unit, unit_prefix, unit_tab
+from .unit_editing import complete_unit_token, declare_unit, insert_constant, insert_unit, type_unit, unit_path, unit_prefix, unit_tab
 from .widget import FormulaWidget
 
 
@@ -71,6 +72,7 @@ class EditorWidget(FormulaWidget):
         self._cursor_visible = False
         self._preferred_x: float | None = None
         self._prefix: PunctuationPrefix | None = None
+        self._logical_prefix: str | None = None
         self._dragging = False
         self._cell_drag: Address | None = None
         self._blink = QTimer(self)
@@ -94,6 +96,12 @@ class EditorWidget(FormulaWidget):
     def state(self) -> EditorState:
         return self._state
 
+    @property
+    def _edit_units(self) -> Address | None:
+        cursor = self._state.cursor
+        path = unit_path(self._state.tree, cursor.address)
+        return path if path != cursor.address else None
+
     def set_state(self, state: EditorState) -> None:
         self._clear_sequence()
         if (issue := _limit_issue(state.tree, DEFAULT_LIMITS)) is not None:
@@ -106,6 +114,7 @@ class EditorWidget(FormulaWidget):
 
     def clear_history(self) -> None:
         self._prefix = None
+        self._logical_prefix = None
         self._history.clear()
         self._update_history_actions()
 
@@ -340,6 +349,7 @@ class EditorWidget(FormulaWidget):
         self._update_history_actions()
 
     def _finish_prefix(self) -> None:
+        self._logical_prefix = None
         prefix, self._prefix = self._prefix, None
         if prefix is not None:
             if not prefix.recorded:
@@ -375,6 +385,8 @@ class EditorWidget(FormulaWidget):
 
     def finish_input(self) -> None:
         self._clear_sequence()
+        if (word := logical_word(self._state)) is not None:
+            self._apply_command(word)
         result = finish_limit_directions(self._state)
         if result.state != self._state or result.issue is not None:
             self._apply_command(result)
@@ -384,9 +396,12 @@ class EditorWidget(FormulaWidget):
         if not preserve_x:
             self._preferred_x = None
         previous = self._state
+        previous_unit = self._edit_units
         self._state = state
         if state.tree != previous.tree:
             self._diagnostic_address = None
+            super().set_editable(state.tree)
+        elif previous_unit != self._edit_units and self.box is not None and self.box.unit_aliases:
             super().set_editable(state.tree)
         self._reset_blink()
         if state != previous:
@@ -415,10 +430,23 @@ class EditorWidget(FormulaWidget):
         self._history.end_group()
         self._apply(self._state.move(cursor, extend=extend), preserve_x=preserve_x)
 
-    def _move_horizontal(self, *, right: bool, extend: bool) -> None:
+    def _move_horizontal(self, *, right: bool, extend: bool, structural: bool = False) -> None:
+        if structural:
+            self._clear_sequence()
+            self._history.end_group()
+            geometry = self._positions()
+            self._apply(structural_step(self._state, right=right, extend=extend, visual_key=geometry.visual_key,
+                                        visible_regions=geometry.selection_regions))
+            return
         selected = self._state.selected
         if not extend and selected is not None:
             target = selected.edge(self._state.tree, right=right)
+        elif extend and isinstance(selected, DefinitionParametersRange) and right != self._state.selection.forward:
+            target = self._state.selection.anchor
+        elif (extend and self._state.selection is None
+              and (self._state.cursor.position == Position.PARAMETERS_AFTER) != right
+              and (owner := parameters_owner(self._state.tree, self._state.cursor)) is not None):
+            target = parameters_edge(get_at(self._state.tree, owner), owner, right=right)
         else:
             target = (step(self._state.tree, self._state.cursor, right=right) if extend else
                       horizontal_step(self._state.tree, self._state.cursor, right=right,
@@ -580,9 +608,7 @@ class EditorWidget(FormulaWidget):
             point = self._formula_transform().inverted()[0].map(QPointF(event.pos()))
             geometry = self._positions()
             hit = geometry.hit_test(point).address
-            pointed = vectorize_address(self._state, hit)
-            if pointed is not None and geometry.region(pointed).contains(point):
-                address = pointed
+            address = geometry.vectorization_at(point)
             solver = solver_address(self._state.tree, hit)
             if solver is not None and not geometry.region(solver).contains(point):
                 solver = None
@@ -592,6 +618,7 @@ class EditorWidget(FormulaWidget):
             toggle.setCheckable(True)
             toggle.setChecked(node.token == "undefined")
             toggle.triggered.connect(lambda: self._toggle_vectorization(address))
+            menu.addAction("Снять векторизацию", lambda: self._remove_vectorization(address))
         if solver is not None:
             toggle = menu.addAction(SOLVER_LAYOUT_LABEL)
             toggle.setCheckable(True)
@@ -627,6 +654,11 @@ class EditorWidget(FormulaWidget):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self._finish_prefix()
         self._apply_command(toggle_vectorize_undefined(self._state, address))
+
+    def _remove_vectorization(self, address: Address) -> None:
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._finish_prefix()
+        self._apply_command(remove_vectorization(self._state, address))
 
     def toggle_solver_layout(self, address: Address) -> None:
         self.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -762,12 +794,15 @@ class EditorWidget(FormulaWidget):
             self._shrink_selection()
         elif navigation_modifiers == mod.ControlModifier and key in (keys.Key_Home, keys.Key_End):
             self._move(beginning() if key == keys.Key_Home else end(), extend=extend)
-        elif navigation_modifiers == mod.NoModifier and key in (keys.Key_Left, keys.Key_Right):
-            self._move_horizontal(right=key == keys.Key_Right, extend=extend)
+        elif navigation_modifiers in (mod.NoModifier, mod.ControlModifier) and key in (keys.Key_Left, keys.Key_Right):
+            self._move_horizontal(right=key == keys.Key_Right, extend=extend,
+                                  structural=navigation_modifiers == mod.ControlModifier)
         elif navigation_modifiers == mod.NoModifier and key in (keys.Key_Up, keys.Key_Down):
             self._move_vertical(up=key == keys.Key_Up, extend=extend)
         elif navigation_modifiers == mod.NoModifier and key in (keys.Key_Home, keys.Key_End):
             self._move(local_edge(self._state.tree, self._state.cursor, right=key == keys.Key_End), extend=extend)
+        elif modifiers == mod.NoModifier and key == keys.Key_Backspace and self._logical_prefix:
+            self._logical_prefix = self._logical_prefix[:-1]
         elif modifiers == mod.NoModifier and key in (keys.Key_Backspace, keys.Key_Delete):
             self._finish_prefix()
             self._apply_command(delete(self._state, backward=key == keys.Key_Backspace))
@@ -780,9 +815,19 @@ class EditorWidget(FormulaWidget):
                 self._apply_command(unit_result)
                 if unit_result.issue is None and (character.isalnum() or character in "_µμΩΔ°′″"):
                     self._show_completions()
+            elif character == " ":
+                self._clear_sequence()
+                if (word := logical_word(self._state)) is not None:
+                    self._apply_command(word)
+                if execute(self._state, Command.AND).issue is None:
+                    self._logical_prefix = ""
+            elif self._type_logical_infix(character):
+                pass
             elif character == "{":
                 self.insert_unit()
             elif is_punctuation(character):
+                if (word := logical_word(self._state)) is not None:
+                    self._apply_command(word)
                 self._punctuate(character)
             else:
                 self._clear_sequence()
@@ -795,6 +840,19 @@ class EditorWidget(FormulaWidget):
             super().keyPressEvent(event)
             return
         event.accept()
+
+    def _type_logical_infix(self, character: str) -> bool:
+        if self._logical_prefix is None:
+            return False
+        prefix = self._logical_prefix + character
+        if prefix in LOGICAL_INFIX:
+            self.run_command(Command(prefix))
+        elif any(command.startswith(prefix) for command in LOGICAL_INFIX):
+            self._logical_prefix = prefix
+        else:
+            self._logical_prefix = None
+            return False
+        return True
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -856,15 +914,20 @@ class EditorWidget(FormulaWidget):
                 event.accept()
                 return
             cursor = self._hit(event)
-            node = get_at(self._state.tree, cursor.address)
-            selectable = cursor.position == Position.TEXT or isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL
-            if selectable and self._positions().region(cursor.address).contains(point):
+            geometry = self._positions()
+            inside_text = cursor.position == Position.TEXT and geometry.region(cursor.address).contains(point)
+            parameters = geometry.definition_parameters_at(point)
+            if inside_text or parameters is not None:
                 self.setFocus(Qt.FocusReason.MouseFocusReason)
                 self._clear_sequence()
                 self._history.end_group()
                 self._dragging = False
-                state = self._state.move(local_edge(self._state.tree, cursor, right=False))
-                self._apply(state.move(local_edge(state.tree, cursor, right=True), extend=True))
+                if inside_text:
+                    state = self._state.move(local_edge(self._state.tree, cursor, right=False))
+                    state = state.move(local_edge(state.tree, cursor, right=True), extend=True)
+                else:
+                    state = self._state.select_definition_parameters(parameters)
+                self._apply(state)
                 event.accept()
                 return
         super().mouseDoubleClickEvent(event)
@@ -888,7 +951,12 @@ class EditorWidget(FormulaWidget):
         if not self.hasFocus():
             return False
         selected = self._state.selected
-        return selected is None or isinstance(selected, LinearRange) and not selected.editable
+        if selected is not None:
+            return isinstance(selected, LinearRange) and not selected.editable
+        cursor = self._state.cursor
+        # A labeled unit slot already has a focus outline. Its centered caret
+        # would cross the label instead of sitting between editable characters.
+        return cursor.position != Position.SLOT or unit_path(self._state.tree, cursor.address) is None
 
     def _reset_blink(self) -> None:
         self._blink.stop()

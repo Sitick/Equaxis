@@ -41,6 +41,10 @@ def homogeneous_dimension(matrix: Matrix) -> Dimension | None:
     return matrix.homogeneous_dimension if isinstance(matrix, QuantityMatrixValue) else DIMENSIONLESS
 
 
+def homogeneous_kind(matrix: Matrix) -> UnitKind | None:
+    return matrix.homogeneous_kind if isinstance(matrix, QuantityMatrixValue) else UnitKind.LINEAR
+
+
 def _raw(value: Operand) -> sp.Expr | sp.ImmutableMatrix:
     if isinstance(value, MATRIX_TYPES):
         return value.matrix
@@ -73,16 +77,14 @@ class QuantityMatrixArithmetic:
         raise EngineError(Diagnostic(code, message, self.span))
 
     def scalar_metadata(self, value: Numeric) -> MatrixCellUnit:
+        if isinstance(value, (QuantityValue, UndefinedValue)) and value.kind not in (UnitKind.LINEAR, UnitKind.ANGLE):
+            self.fail("unsupported_quantity_matrix_kind", "Матрица требует линейных или угловых величин")
         if isinstance(value, UndefinedValue) and value.dimension is not None:
-            if value.kind is not UnitKind.LINEAR:
-                self.fail("unsupported_quantity_matrix_kind", "Матрицы пока принимают только линейные физические величины")
-            return MatrixCellUnit(value.dimension, value.preferred_unit)
+            return MatrixCellUnit(value.dimension, value.preferred_unit, kind=value.kind)
         if not isinstance(value, QuantityValue):
             digits = source_digits((value,))
             return SCALAR_CELL if digits is None else MatrixCellUnit(significant_digits=digits)
-        if value.kind is not UnitKind.LINEAR:
-            self.fail("unsupported_quantity_matrix_kind", "Матрицы пока принимают только линейные физические величины")
-        return MatrixCellUnit(value.dimension, value.preferred_unit, value.significant_digits)
+        return MatrixCellUnit(value.dimension, value.preferred_unit, value.significant_digits, value.kind)
 
     def from_elements(
         self, rows: int, cols: int, values: list[sp.Expr], metadata: list[MatrixCellUnit],
@@ -91,7 +93,7 @@ class QuantityMatrixArithmetic:
         check_matrix_size(rows, cols, self.budget.limits, self.span)
         self.budget.require(self.span, rows * cols)
         if unknown:
-            known = {cell.dimension for index, cell in enumerate(metadata) if index not in unknown}
+            known = {cell.signature for index, cell in enumerate(metadata) if index not in unknown}
             if len(known) == 1:
                 sample = next(cell for index, cell in enumerate(metadata) if index not in unknown)
                 for index in unknown:
@@ -102,13 +104,12 @@ class QuantityMatrixArithmetic:
     def build(self, numbers: sp.ImmutableMatrix, metadata: MatrixMetadata,
               missing=frozenset(), unknown=frozenset()) -> Matrix:
         if isinstance(metadata, MatrixCellUnit):
-            dimension = metadata.dimension
+            scalar = metadata.signature == SCALAR_CELL.signature
         else:
             self.budget.consume(self.span, len(metadata))
-            first = metadata[0].dimension
-            dimension = first if all(cell.dimension == first for cell in metadata) else None
+            scalar = all(cell.signature == SCALAR_CELL.signature for cell in metadata)
         digits = None
-        if dimension == DIMENSIONLESS:
+        if scalar:
             if isinstance(metadata, tuple):
                 digits = tuple(cell.significant_digits for cell in metadata)
             elif metadata.significant_digits is not None:
@@ -118,17 +119,20 @@ class QuantityMatrixArithmetic:
             undefined_indices=missing,
             unknown_dimension_indices=unknown,
         )
-        if dimension == DIMENSIONLESS:
+        if scalar:
             return numeric
-        return QuantityMatrixValue(numeric, metadata)
+        try:
+            return QuantityMatrixValue(numeric, metadata)
+        except EngineError as error:
+            raise EngineError(replace(error.diagnostic, span=self.span)) from error
 
     def scalar_result(self, value: sp.Expr, cell: MatrixCellUnit) -> Numeric:
         approximate = value.has(sp.Float)
-        if cell.dimension.is_dimensionless:
+        if cell.signature == SCALAR_CELL.signature:
             return with_source_precision(value, cell.significant_digits, self.settings, self.budget.limits,
                                          explicit_approximation=approximate)
         return QuantityValue(
-            value, cell.dimension, preferred_unit=cell.preferred_unit, significant_digits=cell.significant_digits,
+            value, cell.dimension, preferred_unit=cell.preferred_unit, significant_digits=cell.significant_digits, kind=cell.kind,
             settings=self.settings, limits=self.budget.limits, explicit_approximation=approximate,
         )
 
@@ -136,7 +140,7 @@ class QuantityMatrixArithmetic:
         index = row * matrix.cols + col
         cell = cell_unit(matrix, index)
         if index in matrix.undefined_indices:
-            return UNDEFINED if index in matrix.unknown_dimension_indices else UndefinedValue(cell.dimension, cell.preferred_unit)
+            return UNDEFINED if index in matrix.unknown_dimension_indices else UndefinedValue(cell.dimension, cell.preferred_unit, cell.kind)
         return self.scalar_result(matrix.matrix[row, col], cell)
 
     def _changed(
@@ -168,10 +172,10 @@ class QuantityMatrixArithmetic:
     def attach(self, matrix: Matrix, unit: Unit) -> Matrix:
         if isinstance(matrix, QuantityMatrixValue):
             self.fail("invalid_unit_attachment", "Единица уже задана. Для преобразования используйте to()")
-        if unit.kind is not UnitKind.LINEAR:
-            self.fail("unsupported_quantity_matrix_kind", "Матрица требует линейную единицу")
+        if unit.kind not in (UnitKind.LINEAR, UnitKind.ANGLE):
+            self.fail("unsupported_quantity_matrix_kind", "Матрица требует линейную или угловую единицу")
+        metadata = MatrixCellUnit(unit.dimension, unit, kind=unit.kind)
         numbers = self.numeric.binary("*", matrix.matrix, unit.scale)
-        metadata = MatrixCellUnit(unit.dimension, unit)
         if matrix.cell_significant_digits is not None:
             return self.build(numbers, tuple(
                 replace(metadata, significant_digits=digits) for digits in matrix.cell_significant_digits
@@ -179,9 +183,11 @@ class QuantityMatrixArithmetic:
         return self.build(numbers, metadata, matrix.undefined_indices)
 
     def convert(self, matrix: QuantityMatrixValue, unit: Unit) -> QuantityMatrixValue:
-        if unit.kind is not UnitKind.LINEAR:
-            self.fail("unsupported_quantity_matrix_kind", "Матрица требует линейную единицу")
+        if unit.kind not in (UnitKind.LINEAR, UnitKind.ANGLE):
+            self.fail("unsupported_quantity_matrix_kind", "Матрица требует линейную или угловую единицу")
         self._same_dimension(self._homogeneous(matrix, "to"), unit.dimension, "Несовместимая единица матрицы")
+        if matrix.homogeneous_kind != unit.kind:
+            self.fail("incompatible_quantity_kinds", "Единица матрицы имеет другой вид величины")
         if isinstance(matrix.metadata, MatrixCellUnit):
             metadata = replace(matrix.metadata, preferred_unit=unit)
         else:
@@ -200,6 +206,8 @@ class QuantityMatrixArithmetic:
                 dimension, metadata.dimension,
                 f"Несовместимая размерность присваивания в ячейку ({row + 1}, {col + 1})",
             )
+            if homogeneous_kind(matrix) != metadata.kind:
+                self.fail("incompatible_quantity_kinds", "Присваиваемая ячейка имеет другой вид величины")
         self.budget.consume(self.span, len(matrix.matrix))
         numbers = list(matrix.matrix)
         numbers[offset] = sp.S.Zero if isinstance(value, UndefinedValue) else _raw(value)
@@ -227,6 +235,7 @@ class QuantityMatrixArithmetic:
         if isinstance(left, MATRIX_TYPES) and isinstance(right, MATRIX_TYPES):
             metadata = self._matrix_pair(operator, left, right)
         elif isinstance(left, MATRIX_TYPES) and operator == "^":
+            self._require_linear_arrays(operator, left)
             exponent = numeric_number(right)
             if isinstance(right, QuantityValue) or not isinstance(exponent, sp.Integer):
                 if isinstance(left, MatrixValue) and not isinstance(right, QuantityValue):
@@ -268,12 +277,16 @@ class QuantityMatrixArithmetic:
         ld, rd = homogeneous_dimension(left), homogeneous_dimension(right)
         if ld is not None and rd is not None:
             self._same_dimension(ld, rd, "Размерности матриц должны совпадать")
+            if homogeneous_kind(left) != homogeneous_kind(right):
+                self.fail("incompatible_quantity_kinds", "Виды величин матриц должны совпадать")
             return
         self.budget.consume(self.span, len(left.matrix))
         for index in range(len(left.matrix)):
             if cell_unit(left, index).dimension != cell_unit(right, index).dimension:
                 row, col = divmod(index, left.cols)
                 self.fail("incompatible_dimensions", f"Несовместимые размерности ячейки ({row + 1}, {col + 1})")
+            if cell_unit(left, index).kind != cell_unit(right, index).kind:
+                self.fail("incompatible_quantity_kinds", "Виды соответствующих ячеек должны совпадать")
 
     def _matrix_pair(self, operator: str, left: Matrix, right: Matrix) -> MatrixMetadata:
         if operator in ("+", "-"):
@@ -290,6 +303,7 @@ class QuantityMatrixArithmetic:
                 for i in range(len(left.matrix))
             )
         if operator in ("*", "hadamard"):
+            self._require_linear_arrays(operator, left, right)
             if operator == "hadamard":
                 self._same_shape(left, right, operator)
             elif left.cols != right.rows:
@@ -360,7 +374,11 @@ class QuantityMatrixArithmetic:
         )
 
     def _scale(self, operator: str, matrix: Matrix, scalar: Numeric) -> MatrixMetadata:
+        if isinstance(scalar, QuantityValue) and scalar.kind is UnitKind.ANGLE:
+            self.fail("unsupported_quantity_matrix_kind", "Задайте угловую единицу массиву явно в фигурных скобках")
         cell = self.scalar_metadata(scalar)
+        if cell.signature != SCALAR_CELL.signature:
+            self._require_linear_arrays(operator, matrix)
         common = homogeneous_dimension(matrix)
         common_result = self._changed(operator, common, cell.dimension) if common is not None else None
 
@@ -369,7 +387,7 @@ class QuantityMatrixArithmetic:
             preferred = source.preferred_unit if cell.dimension.is_dimensionless else (
                 cell.preferred_unit if operator == "*" and source.dimension.is_dimensionless else None
             )
-            return MatrixCellUnit(dimension, preferred, _digits(source.significant_digits, cell.significant_digits))
+            return MatrixCellUnit(dimension, preferred, _digits(source.significant_digits, cell.significant_digits), source.kind)
 
         metadata = _cells(matrix)
         if isinstance(metadata, tuple):
@@ -378,6 +396,7 @@ class QuantityMatrixArithmetic:
         return scaled(metadata)
 
     def statistics(self, matrix: Matrix, name: str, function: BuiltinFunction) -> Numeric:
+        self._require_linear_arrays(name, matrix)
         require_defined(matrix, self.span)
         dimension = homogeneous_dimension(matrix)
         if name == "prod" and dimension is None:
@@ -402,6 +421,8 @@ class QuantityMatrixArithmetic:
         self, name: str, function: MatrixBuiltinFunction, values: tuple[Operand, ...],
         origin: int, spans: tuple[Span | None, ...],
     ) -> Matrix | Numeric:
+        if name not in _STRUCTURAL and name != "fill":
+            self._require_linear_arrays(name, *values)
         scalar_arguments = values[:2] if name == "fill" else values
         if any(isinstance(value, QuantityValue) for value in scalar_arguments):
             self.fail("unsupported_quantity_matrix", f"{name}: недопустимый размерный аргумент")
@@ -424,6 +445,10 @@ class QuantityMatrixArithmetic:
             return self.build(result, meta, missing, unknown)
         assert isinstance(meta, MatrixCellUnit)
         return self.scalar_result(result, meta)
+
+    def _require_linear_arrays(self, operation: str, *operands: Operand) -> None:
+        if any(isinstance(value, QuantityMatrixValue) and value.has_angles for value in operands):
+            self.fail("unsupported_quantity_matrix_kind", f"{operation}: операция над угловым массивом не поддерживается")
 
     def _structural_mask(self, name, values, origin, spans, columns, mask):
         if not any(isinstance(value, MATRIX_TYPES) and getattr(value, mask) for value in values):

@@ -12,7 +12,9 @@ from PySide6.QtGui import QFont, QFontMetricsF, QPaintDevice, QPainterPath, QTex
 from equaxis.engine import Diagnostic, EngineError, IsolatedResult
 from equaxis.engine.ast import DERIVATIVE_ARITY, AttachUnit, Binary, Comparison, DerivativeNotation, Factorial, IndexExpression, MatrixLiteral, Statement, Unary, RangeExpression
 from equaxis.engine.limits import DEFAULT_LIMITS
+from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.presentation import NumberPart, NumericPresentation, UnitPresentation
+from equaxis.engine.vector_presentation import VectorPreview
 from equaxis.units.parser import parse_unit_syntax
 from equaxis.engine.serializer import inline_needs_group
 from equaxis.units.constants import BUILTIN_CONSTANTS
@@ -84,6 +86,7 @@ class LayoutBox:
     address: Address | None = None
     cells: tuple[CellLayout, ...] = ()
     carets: tuple[tuple[float, float, float], ...] = ()
+    unit_aliases: Literal["canonical", "source"] | None = None
 
     @property
     def rect(self) -> QRectF:
@@ -126,12 +129,14 @@ def layout_expression(node: Statement, font: QFont, device: QPaintDevice | None 
     return layout.build(editable, layout.style(font), ())
 
 
-def layout_editable(node: Editable, font: QFont, device: QPaintDevice | None = None) -> LayoutBox:
+def layout_editable(node: Editable, font: QFont, device: QPaintDevice | None = None, *,
+                    edit_units: Address | None = None) -> LayoutBox:
     """Use the same layout for a formula with missing operands or draft text."""
     if (issue := _limit_issue(node, DEFAULT_LIMITS)) is not None:
         raise EngineError(Diagnostic(issue.code, issue.message))
-    layout = _Layout(device, {})
-    return layout.build(node, layout.style(font), ())
+    layout = _Layout(device, {}, edit_units=edit_units)
+    box = layout.build(node, layout.style(font), ())
+    return replace(box, unit_aliases=layout.unit_aliases) if layout.unit_aliases else box
 
 
 def layout_calculus_operator(
@@ -155,17 +160,21 @@ def layout_calculus_operator(
     return layout._derivative(EditNode(Kind.DERIVATIVE, arguments, notation), style, None, operator_only=True)
 
 
-def layout_result(result: IsolatedResult, font: QFont, device: QPaintDevice | None = None) -> LayoutBox:
+def layout_result(
+    result: IsolatedResult, font: QFont, device: QPaintDevice | None = None, *,
+    orientation: VectorOrientation = VectorOrientation.BY_SHAPE,
+) -> LayoutBox:
     """Build a display-only box, with no addresses used by the editor."""
     layout = _Layout(device, {})
     style = layout.style(font)
-    box = _layout_result_value(result, layout, style)
+    box = _layout_result_value(result, layout, style, orientation)
     if result.approximate:
-        return _row((_text("≈", style), box), style, gap=style.unit_product_gap)
+        box = _row((_text("≈", style), box), style, gap=style.unit_product_gap)
     return box
 
 
-def _layout_result_value(result: IsolatedResult, layout, style) -> LayoutBox:
+def _layout_result_value(result: IsolatedResult, layout, style, orientation: VectorOrientation) -> LayoutBox:
+    preview = result.vector_preview
     if result.symbolic is not None:
         expression = result.symbolic.expression
         if result.symbolic.infinity:
@@ -174,7 +183,7 @@ def _layout_result_value(result: IsolatedResult, layout, style) -> LayoutBox:
                 unit = UnitPresentation.from_syntax(parse_unit_syntax(expression.unit.source))
                 box = _with_unit(box, layout.result_unit(unit, style), style)
             return box
-        if (preview := result.vector_preview) is not None:
+        if result.vector_shape is not None:
             sample = expression
             unit = None
             if isinstance(sample, AttachUnit):
@@ -182,7 +191,7 @@ def _layout_result_value(result: IsolatedResult, layout, style) -> LayoutBox:
                 sample = sample.operand
             assert isinstance(sample, MatrixLiteral)
             cells = tuple(layout.build(from_ast(cell), style, ()) for cell in sample.elements)
-            return _result_vector(preview, cells, unit, layout, style)
+            return _result_matrix(sample.rows, sample.cols, cells, unit, layout, style, orientation, preview)
         series_unit = expression.unit if isinstance(expression, AttachUnit) and result.symbolic.remainder is not None else None
         if series_unit is not None:
             expression = expression.operand
@@ -206,31 +215,45 @@ def _layout_result_value(result: IsolatedResult, layout, style) -> LayoutBox:
 
     if result.quantity is not None:
         return layout.quantity(result.quantity.number, result.quantity.unit, style)
-    if (preview := result.vector_preview) is not None and (sample := preview.quantity_sample) is not None:
-        cells = tuple(layout.quantity(item.number, item.unit, style) for item in sample.cells)
-        return _result_vector(preview, cells, sample.common_unit, layout, style)
-    if (matrix := result.quantity_matrix) is not None:
+    quantity_matrix = preview.quantity_sample if preview is not None else result.quantity_matrix
+    if (matrix := quantity_matrix) is not None:
         cells = tuple(layout.quantity(item.number, item.unit, style) for item in matrix.cells)
-        box = _matrix(matrix.rows, matrix.cols, cells, style)
-        if matrix.common_unit is not None:
-            box = _with_unit(box, layout.result_unit(matrix.common_unit, style), style)
-        return box
-    if result.matrix is not None:
-        rows, cols = result.matrix.rows, result.matrix.cols
-        cells = tuple(cell(item.text, item.fraction) for item in result.matrix.cells)
-        return _matrix(rows, cols, cells, style)
+        return _result_matrix(matrix.rows, matrix.cols, cells, matrix.common_unit, layout, style, orientation, preview)
+    matrix = preview.matrix_sample if preview is not None else result.matrix
+    if matrix is not None:
+        cells = tuple(cell(item.text, item.fraction) for item in matrix.cells)
+        return _result_matrix(matrix.rows, matrix.cols, cells, None, layout, style, orientation, preview)
     assert result.text is not None
     return cell(result.text, result.fraction)
 
 
-def _result_vector(preview, cells, unit, layout, style) -> LayoutBox:
-    edge = len(cells) // 2
-    shape = (1, edge) if preview.rows == 1 else (edge, 1)
-    sample = _row((_matrix(*shape, cells[:edge], style), _text("…", layout.upright(style)),
-                   _matrix(*shape, cells[edge:], style)), style, gap=0.16)
+def _result_matrix(
+    rows: int, cols: int, cells: tuple[LayoutBox, ...], unit: UnitPresentation | None,
+    layout: _Layout, style: _Style, orientation: VectorOrientation, preview: VectorPreview | None,
+) -> LayoutBox:
+    if preview is not None:
+        edge = len(cells) // 2
+        vertical = orientation == VectorOrientation.VERTICAL or (
+            orientation == VectorOrientation.BY_SHAPE and preview.cols == 1
+        )
+        ellipsis = _text("⋮" if vertical else "…", layout.upright(style))
+        cells = (*cells[:edge], ellipsis, *cells[edge:])
+        rows, cols = (len(cells), 1) if vertical else (1, len(cells))
+    elif min(rows, cols) == 1 < max(rows, cols):
+        if orientation == VectorOrientation.VERTICAL:
+            rows, cols = len(cells), 1
+        elif orientation == VectorOrientation.HORIZONTAL:
+            rows, cols = 1, len(cells)
+    box = _matrix(rows, cols, cells, style)
+    if preview is not None:
+        # The ellipsis is painted but has no element index in the result.
+        box = replace(box, cells=box.cells[:edge] + box.cells[edge + 1:])
     if unit is not None:
-        sample = _with_unit(sample, layout.result_unit(unit, style), style)
-    return _row((sample, _text(f"({preview.rows}×{preview.cols})", layout.upright(style))), style, gap=0.16)
+        box = _with_unit(box, layout.result_unit(unit, style), style)
+    if preview is not None:
+        size = _text(f"({preview.rows}×{preview.cols})", layout.upright(style))
+        box = _row((box, size), style, gap=0.16)
+    return box
 
 
 def result_matrix_cell_at(box: LayoutBox, point: QPointF) -> int | None:
@@ -253,9 +276,12 @@ def result_matrix_cell_at(box: LayoutBox, point: QPointF) -> int | None:
 
 
 class _Layout:
-    def __init__(self, device: QPaintDevice | None, origins: dict[Address, Statement]):
+    def __init__(self, device: QPaintDevice | None, origins: dict[Address, Statement], *,
+                 edit_units: Address | None = None):
         self.device = device
         self.origins = origins
+        self.edit_units = edit_units
+        self.unit_aliases: Literal["canonical", "source"] | None = None
         self.unit_depth: Address | None = None
         self.in_unit_exponent = False
         self._upright: dict[int, tuple[_Style, _Style]] = {}
@@ -381,7 +407,22 @@ class _Layout:
                 return LayoutBox("unit", body.width, body.height, body.baseline, body.math_axis,
                                  children=(Placement(body, 0, 0),))
             case Kind.UNIT_SYMBOL:
-                return _text(SI_REGISTRY.symbol_for(token), style)
+                display = SI_REGISTRY.symbol_for(token)
+                if address is None:
+                    return _text(display, style)
+                if len(display) == len(token):
+                    return self._editable_text(display, style)
+                # A source offset for every character needs the original spelling (e.g. kohm).
+                if self.unit_depth == self.edit_units:
+                    self.unit_aliases = "source"
+                    return self._editable_text(token, style)
+                # The read-only box still supports hit testing when the formula enters editing.
+                if self.unit_aliases is None:
+                    self.unit_aliases = "canonical"
+                box = self._editable_text(display, style)
+                start, stop = box.text.caret_offsets[0], box.text.caret_offsets[-1]
+                offsets = tuple(start + (stop - start) * index / len(token) for index in range(len(token) + 1))
+                return replace(box, text=replace(box.text, caret_offsets=offsets))
             case Kind.UNIT_INTEGER:
                 display = token.replace("-", "−")
                 return self._editable_text(display, style) if address is not None else _text(display, style)
@@ -477,7 +518,9 @@ class _Layout:
                 return _row((child(0), _text(":=", style), child(1)), style, gap=0.16, kind="assignment")
             case Kind.DEFINITION:
                 last = len(node.children) - 1
-                heading = _call(child(0), tuple(child(i) for i in range(1, last)), style)
+                arguments = _arguments(tuple(child(i) for i in range(1, last)), style)
+                arguments = replace(arguments, kind="definition_parameters", address=address)
+                heading = _row((child(0), arguments), style, gap=0.035, kind="call")
                 return _row((heading, _text(":=", style), child(last)), style, gap=0.16, kind="definition")
             case Kind.RESULT:
                 return _row((child(0), _text("=", style)), style, gap=0.16, kind="result")
@@ -508,7 +551,8 @@ class _Layout:
 
         interval = solver.token == "nsolve" and len(arguments) >= 4 and vectors[0] is None
         if solver.token == "solve":
-            labels = ("x", "обл.")
+            symbolic = len(arguments) >= 3 and isinstance(arguments[2], EditNode) and arguments[2].token == "symbolic"
+            labels = ("x", "режим", "обл.") if symbolic else ("x", "обл.")
         else:
             labels = ("x", "a", "b") if interval else ("x", "x₀")
         aligned = ()
@@ -712,13 +756,16 @@ def region_at(layout: LayoutBox, address: Address) -> QRectF | None:
 
 
 def _call(name: LayoutBox, arguments: tuple[LayoutBox, ...], style: _Style) -> LayoutBox:
+    return _row((name, _arguments(arguments, style)), style, gap=0.035, kind="call")
+
+
+def _arguments(arguments: tuple[LayoutBox, ...], style: _Style) -> LayoutBox:
     items = []
     for argument in arguments:
         if items:
             items.append(_text(",", style))
         items.append(argument)
-    parentheses = _delimit(_row(tuple(items), style, gap=0.05), style) if items else _text("()", style)
-    return _row((name, parentheses), style, gap=0.035, kind="call")
+    return _delimit(_row(tuple(items), style, gap=0.05), style) if items else _text("()", style)
 
 
 def _solver_block(name: LayoutBox, equations: LayoutBox, arguments: tuple[LayoutBox, ...],

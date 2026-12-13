@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import TypeVar
 
 from equaxis.engine.limits import DEFAULT_LIMITS
+from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.settings import CalculationSettings, ComputationMode, DisplaySettings
 from equaxis.math_editor.draft_codec import MAX_DRAFT_BYTES
 from equaxis.worksheet import (
@@ -12,11 +13,12 @@ from equaxis.worksheet import (
     TextFormat, TextParagraph, TextRegion, TextRun, TextStyle, Worksheet,
 )
 from equaxis.worksheet.order import validate_row_height
+from equaxis.worksheet.image import ImageData, ImageRegion, MAX_DOCUMENT_IMAGE_PIXELS, MAX_IMAGE_SIZE_MM
 from equaxis.worksheet.model import Region
 from equaxis.worksheet.plot import (
     MAX_PLOT_LABEL_LENGTH, MAX_PLOT_POINTS, MAX_PLOT_SIZE_MM, MIN_PLOT_HEIGHT_MM, MIN_PLOT_WIDTH_MM,
     MAX_CURVES, LINE_STYLES, MARKERS, PLOT_DISPLAY_FIELDS, CurveSeries, CurveStyle, FunctionSeries,
-    ParametricSeries, PlotAppearance, PlotAxisSettings, PlotCurve, PlotRegion, PlotSeries,
+    ParametricSeries, PlotAppearance, PlotAxisSettings, PlotCurve, PlotPin, PlotRegion, PlotSeries, PlotViewRange, PlotViewState,
     SamplingRange, VariableSeries, VectorSeries, migrate_vector_series, named_curves,
 )
 from equaxis.worksheet.pages import MAX_PAPER_MM, MIN_PAPER_MM, PAPER_SIZES
@@ -32,7 +34,7 @@ from .limits import MAX_REGIONS, MAX_RESULT_UNIT_LENGTH
 
 _T = TypeVar("_T")
 _MISSING = object()
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 22
 
 # Schema defaults are fixed even if the application changes its defaults.
 _DISPLAY = DisplaySettings(6, True, ".", "auto", False, "derived", False)
@@ -196,12 +198,18 @@ def _cell_units(field: _Field) -> tuple:
 
 def _result_display(field: _Field, version: int) -> RegionDisplay:
     keys = ("result_unit", "formatting", "inherit")
-    data = field.mapping((*keys, "cell_units") if version >= 17 else keys)
+    if version >= 17:
+        keys += ("cell_units",)
+    if version >= 19:
+        keys += ("vector_orientation",)
+    data = field.mapping(keys)
     unit = field.member(data, "result_unit", _nullable(lambda item: _length(item, MAX_RESULT_UNIT_LENGTH, minimum=1)), None)
     profile = field.member(data, "formatting", _profile, _DISPLAY)
     inherit = field.member(data, "inherit", _boolean, True)
     cell_units = field.member(data, "cell_units", _cell_units, ())
-    return field.checked(lambda: RegionDisplay(unit, profile, inherit=inherit, cell_units=cell_units))
+    orientation = field.member(data, "vector_orientation", _choice(*VectorOrientation), VectorOrientation.BY_SHAPE)
+    return field.checked(RegionDisplay, unit, profile, inherit=inherit, cell_units=cell_units,
+                         vector_orientation=orientation)
 
 
 def _text_style(field: _Field) -> TextStyle:
@@ -243,12 +251,14 @@ def _math(field: _Field, data: dict[str, Node], identifier: str, position: Posit
                            code=Code.INVALID_SETTINGS)
     layout = _Field(data["structured_solvers"], f"{field.path}.structured_solvers") if "structured_solvers" in data else field
     indices = field.member(data, "structured_solvers", _structured_solvers, ())
+    enabled = field.member(data, "enabled", _boolean, True)
     if "source" in data:
         source = field.member(data, "source", lambda item: _length(item, DEFAULT_LIMITS.max_expression_length))
-        return layout.checked(MathRegion, source, position, display, identifier, structured_solvers=indices)
+        return layout.checked(MathRegion, source, position, display, identifier, structured_solvers=indices, enabled=enabled)
     draft = _Field(data["draft"], f"{field.path}.draft", Code.INVALID_DRAFT)
     source = _length(draft, MAX_DRAFT_BYTES)
-    region = draft.checked(MathRegion.from_draft_source, source, position=position, display=display, id=identifier)
+    region = draft.checked(MathRegion.from_draft_source, source, position=position, display=display, id=identifier,
+                           enabled=enabled)
     return layout.checked(replace, region, structured_solvers=indices) if indices else region
 
 
@@ -308,6 +318,7 @@ _REGION_FIELDS = {
     "math": (*_COMMON_FIELDS, "source", "draft", "display"),
     "text": (*_COMMON_FIELDS, "paragraphs", "width_mm", "style", "background"),
     "plot": (*_COMMON_FIELDS, "series", "width_mm", "height_mm", "title", "x_label", "y_label"),
+    "image": (*_COMMON_FIELDS, "data", "width_mm"),
 }
 
 
@@ -387,6 +398,23 @@ def _plot_appearance(field: _Field) -> PlotAppearance:
     }, PlotAppearance())
 
 
+def _plot_view_state(field: _Field) -> PlotViewState:
+    def bounds(item):
+        if isinstance(item.node.value, str):
+            return _choice("auto")(item)
+        data = item.mapping(("minimum", "maximum", "unit"), required=("minimum", "maximum"))
+        return item.checked(PlotViewRange, item.member(data, "minimum", _number),
+                            item.member(data, "maximum", _number),
+                            item.member(data, "unit", _string, ""))
+
+    def pin(item):
+        data = item.mapping(("curve_id", "x", "unit"), required=("curve_id", "x"))
+        return item.checked(PlotPin, item.member(data, "curve_id", _string), item.member(data, "x", _number),
+                            item.member(data, "unit", _string, ""))
+
+    return _overrides(field, {"x": bounds, "y": bounds, "pin": pin}, PlotViewState())
+
+
 def _plot(field: _Field, data: dict[str, Node], identifier: str, position: Position, version: int) -> PlotRegion:
     series = field.member(data, "series", lambda member: _series(member, version))
     if version >= 4 and isinstance(series, VariableSeries):
@@ -398,12 +426,14 @@ def _plot(field: _Field, data: dict[str, Node], identifier: str, position: Posit
     return field.checked(PlotRegion, series, position, width, height, **labels, id=identifier,
                          x_axis=field.member(data, "x_axis", _plot_axis, PlotAxisSettings()),
                          y_axis=field.member(data, "y_axis", _plot_axis, PlotAxisSettings()),
-                         appearance=field.member(data, "appearance", _plot_appearance, PlotAppearance()))
+                         appearance=field.member(data, "appearance", _plot_appearance, PlotAppearance()),
+                         view_state=field.member(data, "view_state", _plot_view_state, PlotViewState()))
 
 
 def _regions(field: _Field, version: int) -> tuple[Region, ...]:
     result = []
     identifiers = set()
+    image_pixels = 0
     entries = field.read(list)
     if len(entries) > MAX_REGIONS:
         raise field.error("Превышено число областей", Code.RESOURCE_LIMIT)
@@ -411,12 +441,18 @@ def _regions(field: _Field, version: int) -> tuple[Region, ...]:
         region = field.element(index, node)
         data = region.read(dict)
         types = ("math", "text", "plot") if version >= 2 else ("math", "text")
+        if version >= 22:
+            types = (*types, "image")
         kind = region.member(data, "type", _choice(*types))
         keys = _REGION_FIELDS[kind]
         if kind == "plot" and version >= 6:
             keys = (*keys, *PLOT_DISPLAY_FIELDS)
+        if kind == "plot" and version >= 21:
+            keys = (*keys, "view_state")
         if kind == "math" and version >= 18:
             keys = (*keys, "structured_solvers")
+        if kind == "math" and version >= 20:
+            keys = (*keys, "enabled")
         region.mapping(keys, required=_COMMON_FIELDS)
         identifier = region.member(data, "id", _string)
         id_field = _Field(data["id"], f"{region.path}.id")
@@ -429,8 +465,15 @@ def _regions(field: _Field, version: int) -> tuple[Region, ...]:
             result.append(_plot(region, data, identifier, position, version))
         elif kind == "math":
             result.append(_math(region, data, identifier, position, version))
-        else:
+        elif kind == "text":
             result.append(_text(region, data, identifier, position))
+        else:
+            image = region.member(data, "data", lambda item: item.checked(ImageData.decode, _string(item)))
+            image_pixels += image.width * image.height
+            if image_pixels > MAX_DOCUMENT_IMAGE_PIXELS:
+                raise region.error("Суммарное разрешение изображений в листе превышает 48 Мп", Code.RESOURCE_LIMIT)
+            width = region.member(data, "width_mm", _number_range(0, MAX_IMAGE_SIZE_MM))
+            result.append(region.checked(ImageRegion, image, width, position, identifier))
     return tuple(result)
 
 

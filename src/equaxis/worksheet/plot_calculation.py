@@ -56,6 +56,11 @@ class PlotAxis:
     dimension: Dimension
     unit: str = ""
 
+    @property
+    def kind(self) -> UnitKind:
+        # A unit on a zero-dimension curve axis denotes an angle.
+        return UnitKind.ANGLE if self.dimension == DIMENSIONLESS and self.unit else UnitKind.LINEAR
+
 
 @dataclass(frozen=True)
 class CurveResult:
@@ -377,17 +382,17 @@ def _dimensioned_vector(context, name, axis, budget):
     if len(value.unknown_dimension_indices) == len(value.matrix):
         raise _failure("plot_no_valid_samples", f"{axis}: вектор {name} не содержит определённых координат")
     if isinstance(value, MatrixValue):
-        return value, DIMENSIONLESS
-    dimension = value.homogeneous_dimension
-    if dimension is None:
+        return value, (DIMENSIONLESS, UnitKind.LINEAR)
+    signature = value.homogeneous_dimension, value.homogeneous_kind
+    if signature[0] is None:
         # A hole can carry metadata but does not override the dimensions of defined cells.
-        known = {value.cell_unit(i).dimension for i in range(len(value.matrix)) if i not in value.undefined_indices}
+        known = {value.cell_unit(i).signature for i in range(len(value.matrix)) if i not in value.undefined_indices}
         if not known:
-            known = {value.cell_unit(i).dimension for i in range(len(value.matrix)) if i not in value.unknown_dimension_indices}
+            known = {value.cell_unit(i).signature for i in range(len(value.matrix)) if i not in value.unknown_dimension_indices}
         if len(known) != 1:
             raise _failure("plot_mixed_dimensions", f"{axis}: вектор {name} не имеет единой физической размерности")
-        dimension = next(iter(known))
-    return value, dimension
+        signature = next(iter(known))
+    return value, signature
 
 
 def _explicit_axis(source, context, axis, budget):
@@ -397,12 +402,15 @@ def _explicit_axis(source, context, axis, budget):
         unit = parse_unit(source, registry=context.unit_registry, budget=budget)
     except EngineError as error:
         raise _failure(error.diagnostic.code, f"{axis}: {error.diagnostic.message}") from error
-    if unit.kind is not UnitKind.LINEAR or unit.dimension == DIMENSIONLESS:
-        raise _failure("plot_axis_unit", f"{axis}: требуется линейная физическая единица размерной оси")
+    if unit.kind is not UnitKind.ANGLE and (unit.kind is not UnitKind.LINEAR or unit.dimension == DIMENSIONLESS):
+        raise _failure("plot_axis_unit", f"{axis}: требуется линейная физическая или угловая единица")
     return PlotAxis(unit.dimension, unit.source), unit.scale
 
 
-def _auto_axis(dimension, registry):
+def _auto_axis(signature, registry):
+    dimension, kind = signature
+    if kind is UnitKind.ANGLE:
+        return PlotAxis(dimension, "rad"), 1
     if dimension == DIMENSIONLESS:
         return PlotAxis(dimension), 1
     return PlotAxis(dimension, automatic_unit_source(dimension, registry=registry)), 1
@@ -421,19 +429,19 @@ def evaluate_curves(series: CurveSeries, context, settings, budget_for_curve, *,
     for curve in series.curves:
         budget = budget_for_curve()
         try:
-            x, x_dimension = _dimensioned_vector(context, curve.x_variable, "X", budget)
-            y, y_dimension = _dimensioned_vector(context, curve.y_variable, "Y", budget)
+            x, x_signature = _dimensioned_vector(context, curve.x_variable, "X", budget)
+            y, y_signature = _dimensioned_vector(context, curve.y_variable, "Y", budget)
             count = len(x.matrix)
             if count != len(y.matrix):
                 raise _failure("plot_length_mismatch", f"Длины векторов различаются: X — {count}, Y — {len(y.matrix)}")
             if count > min(budget.limits.max_vector_elements, remaining_points):
                 raise _failure("plot_point_limit", "Превышено допустимое число точек графиков на листе")
             trial = []
-            for axis, dimension, selected in zip(("X", "Y"), (x_dimension, y_dimension), chosen, strict=True):
-                if selected is not None and dimension != selected[0].dimension:
+            for axis, signature, selected in zip(("X", "Y"), (x_signature, y_signature), chosen, strict=True):
+                if selected is not None and signature != (selected[0].dimension, selected[0].kind):
                     suffix = selected[0].unit or "без единицы"
-                    raise _failure("plot_axis_dimension", f"{axis}: размерность кривой несовместима с осью ({suffix})")
-                trial.append(selected or _auto_axis(dimension, context.unit_registry))
+                    raise _failure("plot_axis_dimension", f"{axis}: вид или размерность кривой несовместимы с осью ({suffix})")
+                trial.append(selected or _auto_axis(signature, context.unit_registry))
             scales = tuple(pair[1] for pair in trial)
             budget.consume(None, count * (1 + sum(scale != 1 for scale in scales)))
             points = cache.points(x, y, settings, budget, scales)

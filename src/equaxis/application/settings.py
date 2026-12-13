@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict
 from equaxis.engine import DisplaySettings
 from equaxis.engine.limits import DEFAULT_LIMITS
+from equaxis.worksheet.text import TextStyle
 
 
 def user_display_defaults(store):
@@ -27,6 +28,21 @@ def save_user_display_defaults(store,settings):
     store.setValue('application/display/defaults',json.dumps(asdict(settings)))
     store.sync()
 
+
+def user_text_defaults(store: QSettings) -> TextStyle | None:
+    value = store.value("application/text/defaults", "")
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        return None
+    try:
+        return TextStyle(**json.loads(value))
+    except (ValueError, TypeError):
+        return None
+
+
+def save_user_text_defaults(store: QSettings, style: TextStyle) -> None:
+    store.setValue("application/text/defaults", json.dumps(asdict(style)))
+    store.sync()
+
 LAYOUT_VERSION = 2
 GROUP = "application/layout"
 
@@ -44,6 +60,9 @@ def accessible_rect(rect: QRect, screens: list[QRect]) -> QRect:
 def ensure_accessible(window: QMainWindow) -> None:
     screens = [screen.availableGeometry() for screen in QApplication.screens()]
     for widget in (window, *(dock for dock in window.findChildren(QDockWidget) if dock.isFloating())):
+        if widget.isMaximized() or widget.isMinimized() or widget.isFullScreen():
+            # A native maximized frame can extend past the work area by its resize borders.
+            continue
         frame = widget.frameGeometry()
         target = accessible_rect(frame, screens)
         if target != frame:

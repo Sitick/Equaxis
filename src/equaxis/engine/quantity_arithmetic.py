@@ -38,6 +38,12 @@ _LINEAR = UnitKind.LINEAR
 Numeric = sp.Expr | ScalarValue | QuantityValue | UndefinedValue
 
 
+def _dimensioned_argument_message(name: str) -> str:
+    if name in _TRIGONOMETRIC:
+        return f"{name}: Ожидается безразмерный аргумент (в радианах) или величина с единицей измерения угла"
+    return f"{name}: ожидается безразмерный аргумент"
+
+
 def _dimension(value: Numeric) -> Dimension:
     return (value.dimension or DIMENSIONLESS) if isinstance(value, (QuantityValue, UndefinedValue)) else DIMENSIONLESS
 
@@ -265,7 +271,7 @@ class QuantityArithmetic:
                 degree = sp.S(2)
             dimension, preferred, kind = self._power_dimension(dimension, 1 / degree), None, _LINEAR
         elif name in _DIMENSIONLESS_ONLY:
-            self.fail("dimensioned_argument", f"{name}: ожидается безразмерный аргумент")
+            self.fail("dimensioned_argument", _dimensioned_argument_message(name))
         elif name not in _PRESERVE:
             self.fail("unsupported_quantity_operation", f"{name}: операция с физической величиной пока не поддерживается")
         elif name == "im" and kind is _ABSOLUTE:

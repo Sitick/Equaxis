@@ -130,6 +130,7 @@
     "vcruntime140.dll",
     "vcruntime140_1.dll",
     "plugins/imageformats/qico.dll",
+    "plugins/imageformats/qjpeg.dll",
     "plugins/platforms/qminimal.dll",
     "plugins/platforms/qoffscreen.dll",
     "plugins/platforms/qwindows.dll",

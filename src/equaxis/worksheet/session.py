@@ -11,6 +11,7 @@ from .model import Region, Worksheet
 from .regions import MathRegion, Position
 from .text import MAX_TEXT_WIDTH_MM, MIN_TEXT_WIDTH_MM, TextRegion
 from .plot import MAX_PLOT_SIZE_MM, MIN_PLOT_HEIGHT_MM, MIN_PLOT_WIDTH_MM, PlotRegion
+from .image import ImageRegion
 from .history import DocumentChange, DocumentCommand, DocumentHistory
 from .movement import group_translation, snap_extent
 from .pages import PageSettings
@@ -302,8 +303,8 @@ class WorksheetSession:
     def begin_resize(self,identifier):
         self.finish()
         region = self.document.region(identifier)
-        if not isinstance(region, (TextRegion, PlotRegion)):
-            raise ValueError("Ожидается текстовая или графическая область")
+        if not isinstance(region, (TextRegion, PlotRegion, ImageRegion)):
+            raise ValueError("Область не поддерживает изменение размера")
         self._resize_region = region
         self._resize_preview = region
         self.mode = Interaction.RESIZING
@@ -323,6 +324,13 @@ class WorksheetSession:
             height = snap_extent(y, height, MIN_PLOT_HEIGHT_MM, MAX_PLOT_SIZE_MM, grid, axis=1, bypass=bypass,
                                  pages=pages, margin_tolerance=margin_tolerance)
             self._resize_preview = replace(region, width_mm=width, height_mm=height)
+        elif isinstance(region, ImageRegion):
+            # Project the two-dimensional drag onto the image's fixed aspect ratio.
+            aspect = region.aspect
+            extent = (width + height * aspect) / (1 + aspect**2)
+            width = snap_extent(x, extent, region.minimum_width, region.maximum_width, grid, axis=0, bypass=bypass,
+                                pages=pages, margin_tolerance=margin_tolerance)
+            self._resize_preview = replace(region, width_mm=width)
         else:
             width = snap_extent(x, width, MIN_TEXT_WIDTH_MM, MAX_TEXT_WIDTH_MM, grid, axis=0, bypass=bypass)
             self._resize_preview = replace(region, width_mm=width)
@@ -332,7 +340,10 @@ class WorksheetSession:
         if self.mode == Interaction.RESIZING:
             before = self.document.regions
             self.document = self.document.replace_region(self._resize_preview)
-            label = "Изменить размер графика" if isinstance(self._resize_preview, PlotRegion) else "Изменить ширину текста"
+            label = {
+                "plot": "Изменить размер графика", "image": "Изменить размер изображения",
+                "text": "Изменить ширину текста",
+            }[self._resize_preview.kind]
             self._record(before, label)
             self._resize_region = self._resize_preview = None
             self._selection_mode()
@@ -468,6 +479,16 @@ class WorksheetSession:
         if self.active_id is None:
             self._record(before, "Изменить представление результата")
 
+    def set_math_enabled(self, identifier: str, enabled: bool) -> None:
+        if self.active_id is not None or self.context == CommandContext.GESTURE:
+            raise ValueError("Finish the active operation before changing calculation state")
+        region = self.document.region(identifier)
+        if not isinstance(region, MathRegion):
+            raise ValueError("Ожидается математическая область")
+        before = self.document.regions
+        self.document = self.document.replace_region(replace(region, enabled=enabled))
+        self._record(before, "Включить вычисление" if enabled else "Отключить вычисление")
+
     def prune_result_cell_units(self, discarded) -> bool:
         if not discarded or self.context in (CommandContext.GESTURE, CommandContext.CONTENT):
             return False
@@ -479,7 +500,19 @@ class WorksheetSession:
                              if (row, col) not in positions)
                 if kept != region.display.cell_units:
                     after[index] = replace(region, display=replace(region.display, cell_units=kept))
-        after = tuple(after)
+        return self._amend_regions(tuple(after))
+
+    def prune_plot_pins(self, identifiers) -> bool:
+        if not identifiers or self.context in (CommandContext.GESTURE, CommandContext.CONTENT):
+            return False
+        return self._amend_regions(tuple(
+            replace(region, view_state=replace(region.view_state, pin=None))
+            if isinstance(region, PlotRegion) and region.id in identifiers else region
+            for region in self.document.regions
+        ))
+
+    def _amend_regions(self, after: tuple[Region, ...]) -> bool:
+        before = self.document.regions
         if before == after:
             return False
         self.document = replace(self.document, regions=after)

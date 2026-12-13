@@ -1,47 +1,57 @@
 """Native shell and one shared editor for mathematical document regions."""
 
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QEvent, QMimeData, QPointF, QRectF, QSettings, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeyEvent, QKeySequence, QColor, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QMenu, QMessageBox, QDialog, QLabel, QGraphicsProxyWidget, QStyle,
+    QFileDialog,
+    QApplication, QMainWindow, QMenu, QMessageBox, QDialog, QLabel, QGraphicsProxyWidget, QStyle, QToolTip,
 )
 
+from equaxis.document_io.revision import FileRevision
 from equaxis.engine import EngineError
 from equaxis.engine.ast import DerivativeNotation, DiscreteNotation, LimitDirection
 from equaxis.engine.functions import SERIES_TRANSFORMATIONS, SYMBOLIC_TRANSFORMATIONS
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationBudget
-from equaxis.engine.matrix_display import linear_display_unit
+from equaxis.engine.matrix_display import VectorOrientation, matrix_display_unit
 from equaxis.engine.series import SERIES_NOTICE
 from equaxis.engine.symbolic_transformations import TRANSFORMATION_NOTICE
 from equaxis.math_editor.catalog_dialog import CatalogDialog
+from equaxis.math_editor.diagnostic_location import diagnostic_text
 from equaxis.math_editor.layout import layout_calculus_operator
 from equaxis.math_editor.structural import Command, limit_address
 from equaxis.math_editor.unit_catalog import catalog_registry, result_unit_kind, result_unit_source, unit_catalog
 from equaxis.math_editor.vectorization_ui import (
     VECTORIZATION, VECTORIZATION_WITH_GAPS, configure_vectorization_button, set_vectorization_icons,
 )
-from equaxis.worksheet import MathRegion, Position, RegionDisplay, Worksheet
+from equaxis.worksheet import MathRegion, Position, Worksheet
 from equaxis.worksheet.plot import CurveSeries, NamedSeries, PlotCurve, PlotRegion
+from equaxis.worksheet.image import ImageData, ImageRegion
+from equaxis.worksheet.image_item import has_image_data, read_image_clipboard, read_image_file
 from equaxis.worksheet.pages import MARGIN_SNAP_PIXELS, PageSettings, PageViewSettings
 from equaxis.worksheet.geometry import display_to_mm, snap_position
 from equaxis.worksheet.controller import CommandRouter
 from equaxis.worksheet.session import CommandContext, Interaction, WorksheetSession
 from equaxis.worksheet.clipboard import MIME_TYPE as REGIONS_MIME, MAX_BYTES, decode_regions, encode_regions, instantiate_regions
 from equaxis.math_editor.clipboard import ClipboardError, EXPRESSION_MIME_TYPES, MIME_TYPE as EXPRESSION_MIME, encode_tree, plain_expression
+from equaxis.math_editor.cursor_layout import CursorGeometry
 from equaxis.math_editor.editor_widget import SOLVER_LAYOUT_LABEL
 from equaxis.math_editor.layout import layout_editable
 from equaxis.math_editor.model import Placeholder, from_ast, get_at
 from equaxis.qt_dialogs import select_color
 from hashlib import sha256
 from equaxis.worksheet.editor import WorksheetEditor
-from equaxis.worksheet.view import MM_PER_UNIT, FormulaItem, WorksheetView, formula_font
+from equaxis.worksheet.view import MM_PER_UNIT, FormulaItem, VectorPlotItem, WorksheetView, formula_font
 from equaxis.worksheet.settings import MAX_COORDINATE_MM, DEFAULT_DEBOUNCE_MS
 
 from .actions import MathActions
 from .constants_panel import constants_panel
-from .settings import InterfaceSettings, LAYOUT_VERSION, ensure_accessible, theme_palette, user_display_defaults, save_user_display_defaults
+from .settings import (
+    InterfaceSettings, LAYOUT_VERSION, ensure_accessible, theme_palette,
+    user_display_defaults, save_user_display_defaults, user_text_defaults, save_user_text_defaults,
+)
 from .help_content import CHANGELOG, FUNCTIONS, SHORTCUTS
 from .help_window import show_about, show_examples, show_help, update_help_theme
 from .toolbars import action_grid, configure_action_menu, dock, toolbar
@@ -114,11 +124,13 @@ class MainWindow(QMainWindow):
             preferences = load_calculation_defaults(self.interface_settings.store)
             debounce_ms = preferences.debounce_ms
             template = source_document.display if source_document is not None else user_display_defaults(self.interface_settings.store)
+            text_defaults = user_text_defaults(self.interface_settings.store)
+            if text_defaults is None:
+                text_defaults = replace(source_document.text_defaults) if source_document is not None else TextStyle()
             document = Worksheet(calculation=preferences.calculation, row_height_mm=preferences.row_height_mm,
-                                 display=replace(template))
+                                 display=replace(template), text_defaults=text_defaults)
             if source_document is not None:
-                document = replace(document, text_defaults=replace(source_document.text_defaults),
-                                   pages=replace(source_document.pages),
+                document = replace(document, pages=replace(source_document.pages),
                                    grid=replace(document.grid, step_mm=source_document.grid.step_mm))
         self.session = WorksheetSession(document, debounce_ms=debounce_ms)
         self._document_windows = []
@@ -170,6 +182,7 @@ class MainWindow(QMainWindow):
         self.text_controls.sync()
         self._build_theme_menu()
         self.view.edit_requested.connect(self.activate_region)
+        self.view.plot_view_changed.connect(self._set_plot_view_state)
         self.view.result_unit_requested.connect(self._result_unit_catalog)
         self.view.result_cell_unit_requested.connect(self._result_cell_unit_catalog)
         self.view.region_chosen.connect(self.select_region)
@@ -202,6 +215,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.calculation_status)
         self.calculation.changed.connect(self._calculation_changed)
         self.view.results_applied.connect(self._calculation_status_changed)
+        self.view.results_applied.connect(self._prune_plot_pins, Qt.ConnectionType.QueuedConnection)
         self.document_changed.connect(lambda change: self.calculation.synchronize(self.document))
         self._default_state = self.saveState(LAYOUT_VERSION)
         self._default_geometry = self.saveGeometry()
@@ -240,6 +254,9 @@ class MainWindow(QMainWindow):
                                                 QKeySequence.StandardKey.New)
         self.open_document_action = self._action("open_document", "Открыть…", lambda: self.files.open(),
                                                  QKeySequence.StandardKey.Open)
+        self.open_in_new_window_action = self._action(
+            "open_in_new_window", "Открыть в новом окне…", lambda: self.files.open(new_window=True),
+        )
         self.save_document_action = self._action("save_document", "Сохранить", lambda: self.files.save(),
                                                  QKeySequence.StandardKey.Save)
         self.save_as_action = self._action("save_as", "Сохранить как…", lambda: self.files.save(as_new=True),
@@ -247,7 +264,7 @@ class MainWindow(QMainWindow):
         self.print_preview_action = self._action("print_preview", "Предварительный просмотр…", self.files.preview_print)
         self.export_pdf_action = self._action("export_pdf", "Экспорт в PDF…", self.files.export_pdf)
         self.print_action = self._action("print", "Печать…", self.files.print_document, QKeySequence.StandardKey.Print)
-        file_menu.addActions([self.new_document_action, self.open_document_action,
+        file_menu.addActions([self.new_document_action, self.open_document_action, self.open_in_new_window_action,
                               self.save_document_action, self.save_as_action,
                               self.print_preview_action, self.export_pdf_action, self.print_action])
         self.recent_menu = file_menu.addMenu("Недавние документы")
@@ -279,11 +296,17 @@ class MainWindow(QMainWindow):
         self.menus['Вставка'].addAction(self.new_text_action)
         self.new_plot_action = self._action("new_plot", "Вставить график", self.new_plot_region, "Ctrl+Shift+G")
         self.menus["Вставка"].addAction(self.new_plot_action)
+        self.new_image_action = self._action("new_image", "Изображение…", self.new_image_region)
+        self.menus["Вставка"].addAction(self.new_image_action)
         self.text_defaults_action = self._action('text_defaults','Общий стиль текста документа…',self._text_defaults)
         self.text_background_action = self._action('text_background','Фон текстовой области…',self._text_background)
         self.text_transparent_action = self._action('text_transparent','Прозрачный фон текста',lambda:self.set_text_background(None))
         self.text_whole_style_action = self._action('text_whole_style','Применить общий стиль ко всему выбранному тексту',self._whole_text_style)
         self.menus['Настройки'].addAction(self.text_defaults_action)
+        self.application_settings_action = self._action(
+            "application_settings", "Настройки программы…", self._application_settings,
+        )
+        self.menus["Настройки"].addAction(self.application_settings_action)
         self.finish_action = self._action("finish_editing", "Завершить редактирование (Esc)", self.finish_editing)
         self.cancel_edit_action = self._action("cancel_editing", "Отменить текущий сеанс редактирования", self.cancel_editing)
         self.paste_action = self._action("paste", "Вставить", self.paste, QKeySequence.StandardKey.Paste)
@@ -473,7 +496,11 @@ class MainWindow(QMainWindow):
                          "Векторы вставляются обычными командами матрицы.\n"
                          "Укажите единицу размерной неизвестной, например I{A}.\n"
                          "По умолчанию используются действительные числа.")
-        actions = [solve]
+        literal = self.math.add(Command.SOLVE_SYMBOLIC.value, "solve · буквенное",
+                                lambda: self._insert_solver(Command.SOLVE_SYMBOLIC))
+        literal.setToolTip("Буквенное решение без подстановки переменных\n"
+                           "solve(уравнение ==, переменная, symbolic[, real или complex]) →")
+        actions = [solve, literal]
         for command, label, description, syntax in (
             (Command.NSOLVE_INITIAL, "nsolve · x₀", "Численное решение по начальному приближению",
              "nsolve(уравнение ==, переменная, приближение)\n"
@@ -484,7 +511,7 @@ class MainWindow(QMainWindow):
              "nsolve(уравнение ==, переменная, нижняя, верхняя)\n"
              "Для размерной неизвестной укажите обе границы в совместимых единицах."),
         ):
-            action = self.math.add(command.value, label, lambda selected=command: self._insert_nsolve(selected))
+            action = self.math.add(command.value, label, lambda selected=command: self._insert_solver(selected))
             action.setToolTip(f"{description}\n{syntax}")
             actions.append(action)
         bar = self.toolbars["functions"]
@@ -585,10 +612,9 @@ class MainWindow(QMainWindow):
             self.editor.insert_transformation_call(identifier)
 
     def _insert_solve(self) -> None:
-        if self._prepare_calculus_insertion(allow_selection=False):
-            self.editor.run_command(Command.SOLVE)
+        self._insert_solver(Command.SOLVE)
 
-    def _insert_nsolve(self, command: Command) -> None:
+    def _insert_solver(self, command: Command) -> None:
         if self._prepare_calculus_insertion(allow_selection=False):
             self.editor.run_command(command)
 
@@ -658,6 +684,8 @@ class MainWindow(QMainWindow):
             menu.addActions([self.edit_region_action, self.copy_action, *self.result_copy_actions,
                              self.cut_action, self.delete_action])
             if isinstance(item, FormulaItem):
+                label = "Отключить вычисление" if item.region.enabled else "Включить вычисление"
+                menu.addAction(label, lambda: self._toggle_math_enabled(item.region.id))
                 scene_point = self.view.document_point(QPointF(point))
                 address = item.solver_at(scene_point)
                 if address is not None:
@@ -669,6 +697,8 @@ class MainWindow(QMainWindow):
                 if index is not None and (cell := item.calculation.presentation.matrix_cell_at(index)) and cell[1]:
                     menu.addAction("Единица элемента…", lambda: self._result_cell_unit_catalog(item.region.id, index))
                 menu.addActions([self.result_unit_action, self.reset_cell_units_action])
+                if item.result_box is not None and item.calculation.presentation.vector_shape is not None:
+                    self._add_vector_orientation_menu(menu, item.region)
             if any(isinstance(self.document.region(key),TextRegion) for key in self.session.selected_ids):
                 menu.addAction(self.text_controls.background_action)
             if item is not None and isinstance(item.region, PlotRegion):
@@ -683,7 +713,7 @@ class MainWindow(QMainWindow):
                                     ("Вниз (↓)", 0, -0.1), ("Вверх (↑)", 0, 0.1)):
                     navigation.addAction(label, lambda checked=False, dx=x, dy=y: item.pan_by_fraction(dx, dy))
             menu.addSeparator()
-        menu.addActions([self.paste_action, self.new_math_action, self.new_text_action, self.new_plot_action,
+        menu.addActions([self.paste_action, self.new_math_action, self.new_text_action, self.new_plot_action, self.new_image_action,
                          self.select_all_action, self.undo_action, self.redo_action])
         if self.active_region_id is not None:
             menu.addActions([self.finish_action, self.cancel_edit_action])
@@ -693,6 +723,45 @@ class MainWindow(QMainWindow):
             menu.exec(self.view.viewport().mapToGlobal(point))
         finally:
             menu.deleteLater()
+
+    def _add_vector_orientation_menu(self, menu: QMenu, region: MathRegion) -> None:
+        submenu = menu.addMenu("Ориентация вектора")
+        group = QActionGroup(submenu)
+        for orientation, label in (
+            (VectorOrientation.BY_SHAPE, "По размерности"),
+            (VectorOrientation.VERTICAL, "Вертикально"),
+            (VectorOrientation.HORIZONTAL, "Горизонтально"),
+        ):
+            action = submenu.addAction(label)
+            group.addAction(action)
+            action.setCheckable(True)
+            action.setChecked(orientation == region.display.vector_orientation)
+            action.triggered.connect(
+                lambda checked=False, value=orientation: self._set_vector_orientation(region.id, value)
+            )
+
+    def _set_vector_orientation(self, identifier: str, orientation: VectorOrientation) -> None:
+        self.finish_editing()
+        display = self.document.region(identifier).display
+        self.set_region_display(identifier, replace(display, vector_orientation=orientation))
+
+    def _toggle_math_enabled(self, identifier: str) -> None:
+        self.finish_editing()
+        region = self.document.region(identifier)
+        self.session.set_math_enabled(identifier, not region.enabled)
+        self._refresh_document()
+
+    def _set_plot_view_state(self, identifier, state):
+        self.finish_editing()
+        region = self.document.region(identifier)
+        self.session.change_plot(replace(region, view_state=state))
+        self._refresh_document()
+
+    def _prune_plot_pins(self):
+        missing = {key for key, item in self.view.items_by_id.items()
+                   if isinstance(item, VectorPlotItem) and item.missing_pin}
+        if self.session.prune_plot_pins(missing):
+            self._refresh_document()
 
     def _toggle_solver_layout(self, identifier, address) -> None:
         if self.active_region_id == identifier:
@@ -837,18 +906,23 @@ class MainWindow(QMainWindow):
             mime = None
         has_regions = mime is not None and mime.hasFormat(REGIONS_MIME)
         has_content = mime is not None and (mime.hasText() or any(mime.hasFormat(kind) for kind in EXPRESSION_MIME_TYPES))
-        self.paste_action.setEnabled(not gesture and (editing or session.mode == Interaction.INSERTION or has_regions or has_content))
+        image_available = mime is not None and not editing and has_image_data(mime)
+        self.paste_action.setEnabled(not gesture and (
+            editing or session.mode == Interaction.INSERTION or has_regions or has_content or image_available
+        ))
         for action in (self.copy_action, self.cut_action):
             action.setEnabled(editing or regions)
         for action in (self.finish_action, self.cancel_edit_action):
             action.setEnabled(editing)
         self.delete_action.setEnabled(regions)
-        self.edit_region_action.setEnabled(regions and len(session.selected_ids) == 1)
+        self.edit_region_action.setEnabled(regions and len(session.selected_ids) == 1
+                                           and not isinstance(self.document.region(session.selected_ids[0]), ImageRegion))
         self.select_all_action.setEnabled(not gesture and (editing or bool(self.document.regions)))
         self.navigation.active_action.setEnabled(session.selected_id is not None)
         self.new_math_action.setEnabled(not gesture)
         self.new_text_action.setEnabled(not gesture)
         self.new_plot_action.setEnabled(not gesture)
+        self.new_image_action.setEnabled(not gesture)
         text_selected = any(isinstance(self.document.region(key),TextRegion) for key in session.selected_ids)
         for action in (self.text_background_action,self.text_transparent_action,self.text_whole_style_action):
             action.setEnabled(text_selected and not gesture)
@@ -933,6 +1007,9 @@ class MainWindow(QMainWindow):
         self._sync_context()
 
     def activate_region(self, identifier: str, scene_point: QPointF | None = None) -> None:
+        if isinstance(self.document.region(identifier), ImageRegion):
+            self.select_region(identifier)
+            return
         if isinstance(self.document.region(identifier), PlotRegion):
             self.finish_editing()
             region = self.document.region(identifier)
@@ -960,10 +1037,17 @@ class MainWindow(QMainWindow):
         except EngineError:
             self._edit_math_source(identifier)
             return
+        original_geometry = None
         if not already_active:
             self._loading_editor = True
             try:
-                self.editor.load_region(state, self.view.items_by_id[identifier].box)
+                item = self.view.items_by_id[identifier]
+                box = item.box
+                self.editor.load_region(state, box, enabled=item.region.enabled)
+                if self.editor.box is not box:
+                    if scene_point is not None:
+                        original_geometry = CursorGeometry(state.tree, box)
+                    self.view.update_region(item.region, self.editor.box)
             finally:
                 self._loading_editor = False
         self.editor.setEnabled(True)
@@ -973,7 +1057,8 @@ class MainWindow(QMainWindow):
         if scene_point is not None:
             region = self.document.region(identifier)
             point = (scene_point - QPointF(region.position.x_mm, region.position.y_mm)) / MM_PER_UNIT
-            self.editor.set_state(self.editor.state.move(self.editor._positions().hit_test(point)))
+            geometry = original_geometry or self.editor._positions()
+            self.editor.set_state(self.editor.state.move(geometry.hit_test(point)))
 
     def _edit_math_source(self, identifier: str) -> None:
         self.session.select(identifier)
@@ -1043,6 +1128,23 @@ class MainWindow(QMainWindow):
             self._refresh_document()
             self.view.setFocus()
 
+    def new_image_region(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Вставить изображение", "", "Изображения (*.png *.jpg *.jpeg)")
+        if path:
+            try:
+                self._insert_image(read_image_file(Path(path)))
+            except (OSError, ValueError) as error:
+                self.statusBar().showMessage(str(error))
+
+    def _insert_image(self, image: ImageData) -> None:
+        self.finish_editing()
+        position = snap_position(self.session.insertion or self._paste_position(), self.document.grid,
+                                 bypass=self.session.insertion is not None and self.session.bypass_snap)
+        self.session.insert_regions((ImageRegion.at_position(image, position),), "Вставить изображение")
+        self._reset_paste_sequence()
+        self._refresh_document()
+        self.view.setFocus()
+
     def _plot_parameters(self, region):
         dialog_type = PlotDialog if isinstance(region.series, NamedSeries) else LegacyPlotDialog
         dialog = dialog_type(self, region)
@@ -1096,6 +1198,15 @@ class MainWindow(QMainWindow):
         self.session.set_settings("Изменить общий стиль текста", text_defaults=style)
         self._refresh_document()
 
+    def _application_settings(self) -> None:
+        store = self.interface_settings.store
+        dialog = TextDefaultsDialog(self, user_text_defaults(store) or TextStyle(), for_new_documents=True)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            save_user_text_defaults(store, dialog.value())
+            if store.status() != QSettings.Status.NoError:
+                self.statusBar().showMessage("Не удалось сохранить настройки", 5000)
+        dialog.deleteLater()
+
     def set_text_background(self,color):
         self.finish_editing()
         identifiers = tuple(key for key in self.session.selected_ids if isinstance(self.document.region(key),TextRegion))
@@ -1139,8 +1250,15 @@ class MainWindow(QMainWindow):
             return
         if mime is None:
             return
-        if self.active_region_id is None and mime is not None and mime.hasFormat(REGIONS_MIME):
+        if self.active_region_id is None and mime.hasFormat(REGIONS_MIME):
             self._paste_regions(mime)
+            return
+        if (self.active_region_id is None and not mime.hasText()
+                and not any(mime.hasFormat(kind) for kind in EXPRESSION_MIME_TYPES) and has_image_data(mime)):
+            try:
+                self._insert_image(read_image_clipboard(mime))
+            except (RuntimeError, ValueError) as error:
+                self.statusBar().showMessage(str(error))
             return
         self._pasting = True
         try:
@@ -1164,8 +1282,11 @@ class MainWindow(QMainWindow):
     def _editor_changed(self, state) -> None:
         if self._loading_editor or self.active_region_id is None:
             return
-        if self.session.update(state):
+        changed = self.session.update(state)
+        item = self.view.items_by_id[self.active_region_id]
+        if changed or item.box is not self.editor.box:
             self.view.update_region(self.document.region(self.active_region_id), self.editor.box)
+        if changed:
             self.calculation.synchronize(self.document)
         self.setWindowModified(self.session.is_modified)
         self._position_editor()
@@ -1185,7 +1306,7 @@ class MainWindow(QMainWindow):
             self.editor.finish_input()
             self.session.update(self.editor.state)
             region = self.document.region(self.active_region_id)
-            if self.editor.state.tree != region.tree:
+            if self.editor.state.tree != region.tree or (self.editor.box and self.editor.box.unit_aliases == "source"):
                 # The serializer can introduce groups around nested expressions.
                 self.view.update_region(region, layout_editable(region.tree, formula_font()))
         change = self.session.finish()
@@ -1314,6 +1435,10 @@ class MainWindow(QMainWindow):
             mime.setData(REGIONS_MIME, payload)
             mime.setText("\n".join(r.clipboard_text if not isinstance(r, MathRegion)
                                    else r.source if r.draft is None else plain_expression(r.draft) for r in regions))
+            if len(regions) == 1 and isinstance(regions[0], ImageRegion):
+                image = self.view.items_by_id[regions[0].id].image()
+                if not image.isNull():
+                    mime.setImageData(image)
             QApplication.clipboard().setMimeData(mime)
             actual = QApplication.clipboard().mimeData()
             if actual is None or not actual.hasFormat(REGIONS_MIME) or bytes(actual.data(REGIONS_MIME)) != payload:
@@ -1485,8 +1610,12 @@ class MainWindow(QMainWindow):
                 self.editor.set_custom_units(custom)
             tip = ("Пользовательские единицы текущей позиции доступны" if available
                    else "Окружение позиции недоступно или устарело; F9 для пересчёта")
+            if record is not None and record.current_diagnostic is not None:
+                tip = diagnostic_text(record.current_diagnostic, region.source) + "\n" + tip
             if has_current_result(record) and record.presentation.symbolic_notice:
                 tip += "\n" + record.presentation.symbolic_notice
+            if self.editor.toolTip() != tip and QToolTip.isVisible() and QToolTip.text() == self.editor.toolTip():
+                QToolTip.hideText()
             self.editor.setToolTip(tip)
             self.editor.set_diagnostic_address(record.address if record is not None and record.phase == ResultPhase.ERROR else None)
 
@@ -1543,8 +1672,8 @@ class MainWindow(QMainWindow):
         if controller.diagnostic is not None:
             self.statusBar().showMessage(controller.diagnostic.message)
         selected = controller.results.get(self._result_identifier())
-        if selected is not None and selected.presentation is not None and selected.presentation.unit_issue is not None:
-            self.statusBar().showMessage(selected.presentation.unit_issue.message)
+        if selected is not None and selected.phase == ResultPhase.SUCCESS and selected.current_diagnostic is not None:
+            self.statusBar().showMessage(selected.current_diagnostic.message)
         self._sync_calculation_actions()
 
     def recalculate(self):
@@ -1606,7 +1735,7 @@ class MainWindow(QMainWindow):
         enable_override()
         if dialog.exec() == QDialog.DialogCode.Accepted:
             formatting = None if inherit.isChecked() else dialog.value()
-            self.set_region_display(identifier, RegionDisplay(current.result_unit, formatting, cell_units=current.cell_units))
+            self.set_region_display(identifier, replace(current, formatting=formatting, inherit=inherit.isChecked()))
         dialog.deleteLater()
 
     def set_document_display(self,display):
@@ -1621,9 +1750,13 @@ class MainWindow(QMainWindow):
             self.set_document_display(dialog.value())
         dialog.deleteLater()
 
-    def new_document_window(self, *, document: Worksheet | None = None):
+    def new_document_window(self, *, document: Worksheet | None = None,
+                            path: Path | None = None, revision: FileRevision | None = None):
         window = MainWindow(settings=self.interface_settings.store, source_document=self.document,
                             document=document, automatic=self.calculation.automatic)
+        if path is not None:
+            window.files.path, window.files.revision = path, revision
+            window.files.title_changed()
         self._document_windows.append(window)
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         window.destroyed.connect(lambda: self._document_windows.remove(window) if window in self._document_windows else None)
@@ -1695,7 +1828,7 @@ class MainWindow(QMainWindow):
             else:
                 if source is not None:
                     try:
-                        linear_display_unit(source, dimension, registry, EvaluationBudget(DEFAULT_LIMITS))
+                        matrix_display_unit(source, dimension, registry, EvaluationBudget(DEFAULT_LIMITS), kind=kind)
                     except EngineError as error:
                         self.statusBar().showMessage(error.diagnostic.message)
                         return

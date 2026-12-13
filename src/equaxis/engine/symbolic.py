@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from functools import cache
 from typing import NoReturn, TypeVar
 
@@ -26,6 +27,8 @@ from .context import (
 from .diagnostics import Diagnostic, EngineError, LocalMathError
 from .discrete_range import finite_indices, infinite_aggregate, integer_bound
 from .equation import EquationConstraint, EquationOperands, NONNEGATIVE, NONZERO, POSITIVE, Unknown, solve_arguments, solve_equation
+from .letter_equation import solve_parameter_equations
+from .equation_dimensions import DimensionAnalysisUnavailable, EquationDimensions
 from .equation_system import solve_system
 from .functions import (
     AUTO_ELEMENTWISE, EXPLICIT_ELEMENTWISE, FUNCTIONS, POLE_FUNCTIONS, SERIES_TRANSFORMATIONS, SYMBOLIC_FUNCTIONS,
@@ -36,7 +39,7 @@ from .integration import antiderivative, definite_integral
 from .limits import ARITHMETIC, EvaluationBudget, check_arithmetic, check_matrix_size, check_number, make_number
 from .matrix_arithmetic import matrix_index
 from .numerics import calculate_number, retain_float, stored_number
-from .quantity_arithmetic import QuantityArithmetic
+from .quantity_arithmetic import QuantityArithmetic, _TRIGONOMETRIC, _dimensioned_argument_message
 from .ranges import numerical_range
 from .scalar_value import ScalarValue, minimum_source_digits
 from .series import MAX_TAYLOR_ORDER, TaylorRemainder, build_taylor
@@ -129,6 +132,7 @@ class SymbolicContext:
         self.vectorizing = False
         self.optional_cells = False
         self.formal = False
+        self._terminal_solver: Call | None = None
         self._coordinates: dict[tuple[str, Dimension, UnitKind], sp.Symbol] = {}
 
     @property
@@ -321,8 +325,8 @@ class SymbolicContext:
         with self._vector_mode(False):
             def operand(element):
                 value = self.visit(element, scope, local)
-                if isinstance(value, (SymbolicValue, UndefinedValue)) and value.kind is not UnitKind.LINEAR:
-                    _fail("unsupported_quantity_matrix_kind", "Матрица требует линейных величин", element)
+                if isinstance(value, (SymbolicValue, UndefinedValue)) and value.kind not in (UnitKind.LINEAR, UnitKind.ANGLE):
+                    _fail("unsupported_quantity_matrix_kind", "Матрица требует линейных или угловых величин", element)
                 return value if isinstance(value, UndefinedValue) else self._scalar(value, element)
 
             return SymbolicMatrix(*shape, tuple(
@@ -459,9 +463,9 @@ class SymbolicContext:
             cells = []
             for index, number in enumerate(matrix):
                 unit = binding.cell_unit(index)
-                cells.append(UndefinedValue(unit.dimension, unit.preferred_unit) if index in binding.undefined_indices
+                cells.append(UndefinedValue(unit.dimension, unit.preferred_unit, unit.kind) if index in binding.undefined_indices
                              else SymbolicValue(number, number.has(sp.Float), significant_digits=unit.significant_digits,
-                                                dimension=unit.dimension, preferred_unit=unit.preferred_unit))
+                                                dimension=unit.dimension, preferred_unit=unit.preferred_unit, kind=unit.kind))
             return SymbolicMatrix(matrix.rows, matrix.cols, tuple(cells))
         if self.matrices and isinstance(binding, MatrixValue):
             check_matrix_size(binding.rows, binding.cols, self.budget.limits, node.span)
@@ -878,7 +882,7 @@ class SymbolicContext:
         dimension, kind, preferred = DIMENSIONLESS, UnitKind.LINEAR, None
         if any(value.dimensional for value in operands):
             first = operands[0]
-            if name in ("sin", "cos", "tan", "cot") and first.kind is UnitKind.ANGLE:
+            if name in _TRIGONOMETRIC and first.kind is UnitKind.ANGLE:
                 pass
             elif name in ("abs", "re", "im", "conjugate"):
                 if name == "im" and first.kind is UnitKind.ABSOLUTE_TEMPERATURE:
@@ -893,7 +897,7 @@ class SymbolicContext:
                     self.budget, CalculationSettings(), node.span,
                 )._power_dimension(first.dimension, 1 / degree)
             else:
-                _fail("dimensioned_argument", f"{name}: ожидается безразмерный аргумент", node)
+                _fail("dimensioned_argument", _dimensioned_argument_message(name), node)
         try:
             validate_scalar_call(name, args, node.span)
         except EngineError as error:
@@ -993,7 +997,7 @@ class SymbolicContext:
     def _call(self, node: Call, scope: EvaluationContext, local) -> SymbolicResultValue:
         name = node.function.identifier
         if name == "solve":
-            return self.solve(node, scope, local)
+            return self.solve(node, scope, local, terminal=node is self._terminal_solver)
         if name == "nsolve":
             _fail("nsolve_numeric_only", "nsolve: используйте численное вычисление или присвойте численный результат", node)
         if name in SYMBOLIC_FUNCTIONS or self.matrices and name in _EXTRA_SCALAR_FUNCTIONS:
@@ -1044,49 +1048,118 @@ class SymbolicContext:
                     detail.code, f"{name}: {detail.message}", node.span, (name, *detail.function_path),
                 )) from error
 
-    def solve(self, node: Call, scope: EvaluationContext, local) -> SymbolicMatrix:
+    def solve(self, node: Call, scope: EvaluationContext, local, *, terminal: bool = False) -> SymbolicMatrix:
         arguments = solve_arguments(node)
         domain = arguments.domain
-        unknowns = tuple(self.equation_unknown(declaration, scope, domain=domain)
-                         for declaration in arguments.declarations)
+        if arguments.symbolic:
+            if not terminal:
+                _fail("solve_symbolic_terminal", "solve: буквенный режим требует отдельный символьный результат →", node)
+            scope = EvaluationContext(_seed_origin=False, _unit_registry=scope.unit_registry)
+        unknowns = self.equation_unknowns(arguments.declarations, arguments.equations, scope, local, domain=domain)
         variables = tuple(unknown.number for unknown in unknowns)
         bindings = {**local, **{declaration.name.identifier: unknown
                                for declaration, unknown in zip(arguments.declarations, unknowns, strict=True)}}
-        operands = _EquationContext(self, domain)
-        if arguments.system:
-            equations = tuple(operands.equation_operands(equation, scope, bindings) for equation in arguments.equations)
+        operands = _LetterEquationContext(self, domain) if arguments.symbolic else _EquationContext(self, domain)
+        equations = tuple(operands.equation_operands(equation, scope, bindings) for equation in arguments.equations)
+        parameters = False
+        if arguments.symbolic:
+            free = {symbol for equation in equations for expr in (
+                equation.left, equation.right, *(guard.expression for guard in equation.constraints),
+            ) for symbol in expr.free_symbols}
+            parameters = not free.issubset(variables)
+        if parameters:
+            solutions = solve_parameter_equations(
+                equations, variables, domain, self.budget, node.span, system=arguments.system,
+            )
+            if not arguments.system:
+                roots = tuple(root for (root,) in solutions)
+        elif arguments.system:
             solutions = solve_system(equations, variables, domain, self.budget, node.span)
+        else:
+            checked, = equations
+            roots = solve_equation(checked.left, checked.right, variables[0], domain, checked.constraints, self.budget, node.span)
+        if arguments.system:
             cells = tuple(self._equation_root(root, unknown, node)
                           for unknown, row in zip(unknowns, zip(*solutions, strict=True), strict=True) for root in row)
-            return SymbolicMatrix(len(variables), len(solutions), cells)
-        equation, = arguments.equations
-        checked = operands.equation_operands(equation, scope, bindings)
-        roots = solve_equation(checked.left, checked.right, variables[0], domain, checked.constraints, self.budget, node.span)
+            return SymbolicMatrix(len(variables), len(solutions), cells, formal=parameters)
         check_matrix_size(len(roots), 1, self.budget.limits, node.span)
         cells = tuple(self._equation_root(root, unknowns[0], node) for root in roots)
-        return SymbolicMatrix(len(cells), 1, cells)
+        return SymbolicMatrix(len(cells), 1, cells, formal=parameters)
 
-    def equation_unknown(
-        self, declaration: Unknown, scope: EvaluationContext, *, domain: sp.Set = sp.S.Reals,
-        controls: tuple[SymbolicValue, ...] = (),
-    ) -> SymbolicValue:
-        name, annotation = declaration.name, declaration.annotation
-        preferred = None
-        if annotation is not None:
-            preferred = self._resolve_unit(annotation, scope)
-            dimension, kind = preferred.dimension, preferred.kind
-        elif controls:
-            first = controls[0]
-            dimension, kind, preferred = first.dimension, first.kind, first.preferred_unit
-        else:
-            dimension, kind = DIMENSIONLESS, UnitKind.LINEAR
+    def equation_unknowns(
+        self, declarations: tuple[Unknown, ...], equations: tuple[Comparison, ...],
+        scope: EvaluationContext, local, *, domain: sp.Set = sp.S.Reals,
+        controls: tuple[tuple[SymbolicValue, ...], ...] = (),
+    ) -> tuple[SymbolicValue, ...]:
         operation = "nsolve" if controls else "solve"
-        _check_equation_unit(dimension, kind, domain is sp.S.Reals, operation, annotation or name)
-        for control in controls:
-            if (control.dimension, control.kind) != (dimension, kind):
-                _fail("incompatible_dimensions", "nsolve: размерность приближения или границы должна совпадать с неизвестной", name)
+        probe = (_NumericEquationContext if controls else _EquationContext)(self, domain)
+        dimensions = {}
+        preferred = {}
+        for index, declaration in enumerate(declarations):
+            name, annotation = declaration.name, declaration.annotation
+            supplied = controls[index] if controls else ()
+            typed = next((value for value in supplied if value.dimensional), None)
+            unit = None
+            if annotation is not None:
+                unit = probe._resolve_unit(annotation, scope)
+                signature = unit.dimension, unit.kind
+            elif typed is not None:
+                signature = typed.dimension, typed.kind
+                unit = typed.preferred_unit
+            elif name.identifier in local:
+                previous = local[name.identifier]
+                signature = (previous.dimension, previous.kind) if isinstance(previous, SymbolicValue) else None
+            else:
+                signature = scope.physical_signature(name.identifier)
+            if signature is not None:
+                _check_equation_unit(*signature, domain is sp.S.Reals, operation, name)
+                if (annotation is not None or typed is not None) and any(
+                    (value.dimension, value.kind) != signature for value in supplied
+                ):
+                    _fail("incompatible_dimensions",
+                          "nsolve: размерность приближения или границы должна совпадать с неизвестной", name)
+            dimensions[name.identifier] = signature[0] if signature is not None else None
+            preferred[name.identifier] = unit
+
+        def known(expression, expression_scope, expression_locals):
+            value = probe._scalar_visit(expression, expression_scope, expression_locals)
+            number = value.number
+            rational = (number.p, number.q) if number.is_Rational else None
+            return (value.dimension, Fraction(*rational) if rational is not None else None,
+                    probe._exact_zero(value))
+
+        unavailable = None
+        if None in dimensions.values():
+            try:
+                dimensions.update(EquationDimensions(
+                    self.budget, operation, dimensions, known, probe._resolve_unit,
+                ).infer(equations, scope, local))
+            except DimensionAnalysisUnavailable as error:
+                unavailable = error.expression
+
         assumptions = {"real": True} if domain is sp.S.Reals else {}
-        return SymbolicValue(sp.Dummy(name.identifier, **assumptions), dimension=dimension, kind=kind, preferred_unit=preferred)
+        unknowns = []
+        for declaration in declarations:
+            name = declaration.name
+            dimension = dimensions[name.identifier] or DIMENSIONLESS
+            _check_equation_unit(dimension, UnitKind.LINEAR, domain is sp.S.Reals, operation, name)
+            unknowns.append(SymbolicValue(sp.Dummy(name.identifier, **assumptions), dimension=dimension,
+                                          preferred_unit=preferred[name.identifier]))
+        if unavailable is not None:
+            # Keep existing valid dimensionless equations when a construct has no inference rule.
+            bindings = {**local, **{decl.name.identifier: value
+                                   for decl, value in zip(declarations, unknowns, strict=True)}}
+            try:
+                for equation in equations:
+                    probe.equation_operands(equation, scope, bindings)
+            except EngineError as error:
+                if error.diagnostic.code in {"incompatible_dimensions", "dimensioned_argument",
+                                             "invalid_unit_attachment", "invalid_quantity_exponent"}:
+                    _fail("solve_unsupported_dimension_analysis",
+                          f"{operation}: не удалось определить размерность. Укажите единицы неизвестных явно",
+                          unavailable)
+                raise
+        return tuple(unknowns)
 
     def _equation_root(self, root: sp.Expr, unknown: SymbolicValue, node: Call) -> SymbolicValue:
         return self._value(root, node, dimension=unknown.dimension, kind=unknown.kind, preferred_unit=unknown.preferred_unit)
@@ -1215,8 +1288,8 @@ class SymbolicContext:
             case AttachUnit(operand, reference) | ConvertUnit(operand, reference):
                 unit = self._resolve_unit(reference, scope)
                 value = self.visit(operand, scope, local)
-                if isinstance(value, SymbolicMatrix) and unit.kind is not UnitKind.LINEAR:
-                    _fail("unsupported_quantity_matrix_kind", "Матрица требует линейную единицу", reference)
+                if isinstance(value, SymbolicMatrix) and unit.kind not in (UnitKind.LINEAR, UnitKind.ANGLE):
+                    _fail("unsupported_quantity_matrix_kind", "Матрица требует линейную или угловую единицу", reference)
                 def apply_unit(cell: SymbolicValue) -> SymbolicValue:
                     if isinstance(node, ConvertUnit):
                         if not cell.dimensional:
@@ -1418,6 +1491,27 @@ class _EquationContext(SymbolicContext):
         return super()._scalar_builtin(node, builtin, operands)
 
 
+class _LetterEquationContext(_EquationContext):
+    def _name(self, node: Name, scope: EvaluationContext, local) -> SymbolicResultValue:
+        value = super()._name(node, scope, local)
+        if self.real_domain and node.identifier not in local:
+            return SymbolicValue(sp.Symbol(node.identifier, real=True))
+        return value
+
+    def _scalar_builtin(self, node: Call, builtin: BuiltinFunction, operands: tuple[SymbolicValue, ...]) -> SymbolicValue:
+        name, argument = node.function.identifier, operands[0].number
+        if self.real_domain:
+            if name in ("asin", "acos"):
+                self._require(1 - argument**2, NONNEGATIVE, node)
+            elif name == "acosh":
+                self._require(argument - 1, NONNEGATIVE, node)
+            elif name == "atanh":
+                self._require(1 - argument**2, POSITIVE, node)
+            elif name == "acoth":
+                self._require(argument**2 - 1, POSITIVE, node)
+        return super()._scalar_builtin(node, builtin, operands)
+
+
 class _NumericEquationContext(_EquationContext):
     operation = "nsolve"
 
@@ -1505,5 +1599,7 @@ def evaluate_symbolic(node: SymbolicResult, scope: EvaluationContext, budget: Ev
         if isinstance(unwrapped, Limit):
             budget.consume(unwrapped.span)
             return context._finish_coordinates(context.limit(unwrapped, scope, {}, terminal=True))
+        if isinstance(unwrapped, Call) and unwrapped.function.identifier == "solve":
+            context._terminal_solver = unwrapped
     result = context.visit(expression, scope, {})
-    return context._finish_coordinates(replace(result, formal=context.formal)) if not isinstance(result, UndefinedValue) else SymbolicUndefined()
+    return context._finish_coordinates(replace(result, formal=result.formal or context.formal)) if not isinstance(result, UndefinedValue) else SymbolicUndefined()

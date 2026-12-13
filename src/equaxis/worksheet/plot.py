@@ -91,6 +91,63 @@ class PlotAppearance:
             raise ValueError("Интенсивность сетки должна быть от 0 до 255")
 
 
+def _validate_coordinate_unit(source: str) -> None:
+    if not isinstance(source, str) or len(source) > MAX_UNIT_SOURCE_LENGTH:
+        raise ValueError("Недопустимая базовая единица координаты")
+    if source:
+        parse_unit_syntax(source)
+
+
+@dataclass(frozen=True)
+class PlotViewRange:
+    minimum: float
+    maximum: float
+    unit: str = ""
+
+    def __post_init__(self):
+        finite_number(self.minimum, "Минимум")
+        finite_number(self.maximum, "Максимум")
+        if not -1e307 <= self.minimum < self.maximum <= 1e307:
+            raise ValueError("Недопустимые границы текущего вида графика")
+        _validate_coordinate_unit(self.unit)
+
+
+@dataclass(frozen=True)
+class PlotPin:
+    curve_id: str
+    x: float
+    unit: str = ""
+
+    def __post_init__(self):
+        validate_region_id(self.curve_id)
+        finite_number(self.x, "X зафиксированной точки")
+        _validate_coordinate_unit(self.unit)
+
+
+@dataclass(frozen=True)
+class PlotViewState:
+    x: PlotViewRange | Literal["auto"] | None = None
+    y: PlotViewRange | Literal["auto"] | None = None
+    pin: PlotPin | None = None
+
+    def __post_init__(self):
+        if any(value is not None and value != "auto" and not isinstance(value, PlotViewRange)
+               for value in (self.x, self.y)) or (self.pin is not None and not isinstance(self.pin, PlotPin)):
+            raise ValueError("Недопустимое состояние графика")
+
+    @classmethod
+    def from_fields(cls, fields: dict):
+        if not isinstance(fields, dict) or fields.keys() - {"x", "y", "pin"}:
+            raise ValueError("Недопустимые поля состояния графика")
+        data = dict(fields)
+        for key in ("x", "y"):
+            if isinstance(data.get(key), dict):
+                data[key] = PlotViewRange(**data[key])
+        if isinstance(data.get("pin"), dict):
+            data["pin"] = PlotPin(**data["pin"])
+        return cls(**data)
+
+
 def _check_sources(*sources: str) -> None:
     if any(not isinstance(source, str) or len(source) > DEFAULT_LIMITS.max_expression_length for source in sources):
         raise ValueError("Недопустимый исходник графика")
@@ -318,6 +375,7 @@ class PlotRegion:
     x_axis: PlotAxisSettings = field(default_factory=PlotAxisSettings)
     y_axis: PlotAxisSettings = field(default_factory=PlotAxisSettings)
     appearance: PlotAppearance = field(default_factory=PlotAppearance)
+    view_state: PlotViewState = field(default_factory=PlotViewState)
     kind: Literal["plot"] = field(default="plot", init=False)
 
     def __post_init__(self):
@@ -325,7 +383,7 @@ class PlotRegion:
         if not isinstance(self.position, Position) or not isinstance(self.series, PlotSeries):
             raise ValueError("Недопустимые параметры графика")
         if (not all(isinstance(axis, PlotAxisSettings) for axis in (self.x_axis, self.y_axis))
-                or not isinstance(self.appearance, PlotAppearance)):
+                or not isinstance(self.appearance, PlotAppearance) or not isinstance(self.view_state, PlotViewState)):
             raise ValueError("Недопустимые настройки осей или оформления")
         for name, minimum in (("width_mm", MIN_PLOT_WIDTH_MM), ("height_mm", MIN_PLOT_HEIGHT_MM)):
             value = getattr(self, name)
@@ -414,6 +472,8 @@ def plot_fields(region: PlotRegion) -> dict:
         value = getattr(region, key)
         if value != default():
             fields[key] = asdict(value)
+    if region.view_state != PlotViewState():
+        fields["view_state"] = {key: value for key, value in asdict(region.view_state).items() if value is not None}
     return fields
 
 

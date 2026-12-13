@@ -11,6 +11,7 @@ from .clipboard import MAX_BYTES
 from .order import ordered_regions
 from .plot import PlotRegion
 from .text import TextRegion
+from .image import ImageRegion
 
 
 class ResultCopyMode(StrEnum):
@@ -72,6 +73,8 @@ def copy_results_text(document, identifiers, records, mode: ResultCopyMode) -> s
         raise ClipboardError('Нет актуального результата для копирования')
     lines, size = [], 0
     for region in regions:
+        if isinstance(region, ImageRegion):
+            continue
         if isinstance(region, PlotRegion) and mode != ResultCopyMode.FORMULA_RESULT:
             continue
         if isinstance(region, (TextRegion, PlotRegion)):

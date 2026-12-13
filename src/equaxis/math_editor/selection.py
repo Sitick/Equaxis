@@ -2,13 +2,16 @@
 
 from dataclasses import dataclass
 
-from .cursor import Cursor, Position, _at_edge, _is_text
-from .model import Address, Editable, EditNode, Kind, cell_coordinates, cell_index, get_at, matrix
+from .cursor import Cursor, Position, _at_edge, _is_text, parameters_edge
+from .model import Address, Editable, EditNode, Kind, Placeholder, cell_coordinates, cell_index, get_at, matrix
 
 
 def _order(cursor: Cursor) -> tuple[tuple[int, int], ...]:
     # A parent starts before all its children and ends after all of them.
-    edge = {Position.BEFORE: (0, -1), Position.DIRECTION: (2, -1), Position.AFTER: (2, 0)}.get(
+    edge = {
+        Position.PARAMETERS_AFTER: (0, -2), Position.BEFORE: (0, -1),
+        Position.DIRECTION: (2, -1), Position.AFTER: (2, 0),
+    }.get(
         cursor.position, (0, cursor.offset or 0),
     )
     return (*((1, index) for index in cursor.address), edge)
@@ -38,6 +41,19 @@ class SubtreeRange:
 
     def extract(self, tree: Editable) -> Editable:
         return get_at(tree, self.address)
+
+
+@dataclass(frozen=True)
+class DefinitionParametersRange:
+    address: Address
+
+    def edge(self, tree: Editable, *, right: bool) -> Cursor:
+        return parameters_edge(get_at(tree, self.address), self.address, right=right)
+
+    def extract(self, tree: Editable) -> str:
+        parameters = get_at(tree, self.address).children[1:-1]
+        return "(" + ", ".join("□" if isinstance(parameter, Placeholder) else parameter.token
+                               for parameter in parameters) + ")"
 
 
 @dataclass(frozen=True)
@@ -114,11 +130,12 @@ class LinearRange:
     stop: int
     left: Cursor
     right: Cursor
+    include_leading_minus: bool = False
 
     @property
     def editable(self) -> bool:
         # A leading subtraction assigns its sign outside the selected fragment.
-        return self.start < self.stop and self.operands[self.start][1] != "-"
+        return self.start < self.stop and (self.operands[self.start][1] != "-" or self.include_leading_minus)
 
     @property
     def selected_operands(self) -> tuple[InlineOperand, ...]:
@@ -132,6 +149,8 @@ class LinearRange:
         if not operands:
             return None
         result = get_at(tree, operands[0][0])
+        if self.include_leading_minus:
+            result = EditNode(Kind.UNARY, (result,), "-")
         for path, operator in operands[1:]:
             result = EditNode(Kind.BINARY, (result, get_at(tree, path)), operator)
         return result
@@ -143,7 +162,7 @@ class LinearRange:
         if self.start:
             first, operator = self.operands[self.start]
             prefix = get_at(tree, (*first[:-1], 0))
-            result = EditNode(Kind.BINARY, (prefix, result), operator)
+            result = EditNode(Kind.BINARY, (prefix, result), "+" if self.include_leading_minus else operator)
             path = (*path, 1)
         for operand, operator in tail:
             result = EditNode(Kind.BINARY, (result, get_at(tree, operand)), operator)
@@ -152,6 +171,7 @@ class LinearRange:
 
 def _linear_range(
     tree: Editable, address: Address, operands: tuple[InlineOperand, ...], first: Cursor, last: Cursor,
+    *, structural: bool,
 ) -> TextRange | SubtreeRange | LinearRange:
     low, high = _order(first), _order(last)
     hits = []
@@ -171,10 +191,11 @@ def _linear_range(
     # Once several operands participate, text endpoints snap to whole objects.
     if start == 0 and stop == len(operands):
         return SubtreeRange(address)
-    return LinearRange(address, operands, start, stop, left, right)
+    return LinearRange(address, operands, start, stop, left, right,
+                       include_leading_minus=structural and operands[start][1] == "-")
 
 
-SelectedRange = TextRange | SubtreeRange | LinearRange | IndexRange | MatrixRange
+SelectedRange = TextRange | SubtreeRange | LinearRange | IndexRange | MatrixRange | DefinitionParametersRange
 
 
 @dataclass(frozen=True)
@@ -182,6 +203,7 @@ class Selection:
     anchor: Cursor
     active: Cursor
     matrix_address: Address | None = None
+    structural: bool = False
 
     @property
     def forward(self) -> bool:
@@ -198,6 +220,22 @@ class Selection:
         first, last = (self.anchor, self.active) if self.forward else (self.active, self.anchor)
         if first == last:
             return None
+        if first.address and last.address and first.address != last.address and first.address[:-1] == last.address[:-1]:
+            address = first.address[:-1]
+            node = get_at(tree, address)
+            if (
+                node.kind == Kind.DEFINITION
+                and (first.address[-1] > 0 or first == parameters_edge(node, address, right=False))
+                and (last.address[-1] < len(node.children) - 1 or last == parameters_edge(node, address, right=True))
+            ):
+                return DefinitionParametersRange(address)
+        if first.address == last.address and first.position == Position.PARAMETERS_AFTER:
+            first = _at_edge(get_at(tree, first.address), first.address)
+        if first == last:
+            return None
+        if self.structural:
+            first = _round_token_edge(tree, first, right=False)
+            last = _round_token_edge(tree, last, right=True)
         if first.address == last.address:
             node = get_at(tree, first.address)
             if _is_text(node):
@@ -223,4 +261,13 @@ class Selection:
         ):
             return IndexRange(address)
         operands = _inline_chain(tree, address)
-        return _linear_range(tree, address, operands, first, last) if operands else SubtreeRange(address)
+        return (_linear_range(tree, address, operands, first, last, structural=self.structural)
+                if operands else SubtreeRange(address))
+
+
+def _round_token_edge(tree: Editable, cursor: Cursor, *, right: bool) -> Cursor:
+    if cursor.position == Position.TEXT:
+        node = get_at(tree, cursor.address)
+        if 0 < cursor.offset < len(node.token):
+            return _at_edge(node, cursor.address, right)
+    return cursor

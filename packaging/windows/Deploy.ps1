@@ -85,6 +85,9 @@ $originalTmp = $env:TMP
 $ownWorkspace = $false
 try {
     if ($Mode -in 'Install', 'Prepare') {
+        $progress = 'EQAXIS_PROGRESS python'
+        $progress | Add-Content -LiteralPath $log -Encoding UTF8
+        Write-Output $progress
         $manifest = Read-PackageManifest
         "Equaxis $($manifest.version) deployment to $Destination" | Add-Content -LiteralPath $log -Encoding UTF8
         & "$PSScriptRoot/Space.ps1" -Destination $Destination -Temporary $Workspace `

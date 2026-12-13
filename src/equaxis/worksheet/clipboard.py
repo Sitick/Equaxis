@@ -6,20 +6,22 @@ from uuid import uuid4
 
 from equaxis.engine import EngineError
 from equaxis.engine.limits import DEFAULT_LIMITS
+from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.settings import DisplaySettings
 from equaxis.math_editor.clipboard import ClipboardData, ClipboardError, _check_json_depth, _unique_members, decode_tree, encode_tree, plain_expression
 from equaxis.math_editor.model import Editable
 from equaxis.units.parser import MAX_UNIT_DEPTH
 
 from .movement import translate_points
+from .image import ImageData, ImageRegion
 from .model import Region
-from .plot import CurveSeries, PLOT_DISPLAY_FIELDS, PlotRegion, VariableSeries, VectorSeries, plot_fields, read_series
+from .plot import CurveSeries, PLOT_DISPLAY_FIELDS, PlotRegion, PlotViewState, VariableSeries, VectorSeries, plot_fields, read_series
 from .regions import MathRegion, Position, RegionDisplay
 from .settings import GridSettings, MAX_COORDINATE_MM, finite_number
 from .text import TextRegion, text_data, read_text_data
 
 MIME_TYPE = "application/x-equaxis-regions+json"
-FORMAT_VERSION = 10
+FORMAT_VERSION = 14
 MAX_BYTES = 4 * 1024 * 1024
 MAX_REGIONS = 5000
 
@@ -37,10 +39,18 @@ def encode_regions(regions: tuple[Region, ...]) -> bytes:
     anchor_x = min(r.position.x_mm for r in regions)
     anchor_y = min(r.position.y_mm for r in regions)
     entries = []
+    version = 10
     for region in regions:
         anchor = {"x_mm": region.position.x_mm - anchor_x, "y_mm": region.position.y_mm - anchor_y}
+        if isinstance(region, ImageRegion):
+            entries.append({"type": "image", **anchor, "data": region.image.encode(), "width_mm": region.width_mm})
+            version = FORMAT_VERSION
+            continue
         if isinstance(region, PlotRegion):
-            entries.append({"type": "plot", **anchor, "plot": plot_fields(region)})
+            fields = plot_fields(region)
+            if "view_state" in fields:
+                version = max(version, 13)
+            entries.append({"type": "plot", **anchor, "plot": fields})
             continue
         if isinstance(region,TextRegion):
             entries.append({"type": "text", **anchor, "text": text_data(region)})
@@ -54,7 +64,13 @@ def encode_regions(regions: tuple[Region, ...]) -> bytes:
             entries[-1]["cell_units"] = region.display.cell_units
         if region.structured_solvers:
             entries[-1]["structured_solvers"] = region.structured_solvers
-    payload = json.dumps({"version": FORMAT_VERSION, "regions": entries}, ensure_ascii=False,
+        if region.display.vector_orientation != VectorOrientation.BY_SHAPE:
+            entries[-1]["vector_orientation"] = region.display.vector_orientation.value
+            version = max(version, 11)
+        if not region.enabled:
+            entries[-1]["enabled"] = False
+            version = max(version, 12)
+    payload = json.dumps({"version": version, "regions": entries}, ensure_ascii=False,
                          allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_BYTES:
         raise ClipboardError("Группа превышает предел буфера 4 МиБ")
@@ -94,18 +110,28 @@ def decode_regions(payload: bytes) -> tuple[RegionFragment, ...]:
                     raise ClipboardError("Неверные поля текстовой области")
                 result.append(RegionFragment(read_text_data(entry["text"]), entry["x_mm"], entry["y_mm"]))
                 continue
+            if entry["type"] == "image":
+                if data["version"] < 14 or set(entry) != {"type", "x_mm", "y_mm", "data", "width_mm"}:
+                    raise ClipboardError("Неверные поля изображения")
+                region = ImageRegion(ImageData.decode(entry["data"]), entry["width_mm"])
+                result.append(RegionFragment(region, entry["x_mm"], entry["y_mm"]))
+                continue
             if entry["type"] == "plot":
                 if data["version"] < 3 or set(entry) != {"type", "x_mm", "y_mm", "plot"}:
                     raise ClipboardError("Неверные поля графика")
                 fields = entry["plot"]
                 required = {"series", "width_mm", "height_mm", "title", "x_label", "y_label"}
-                optional = PLOT_DISPLAY_FIELDS.keys() if data["version"] >= 7 else set()
+                optional = set(PLOT_DISPLAY_FIELDS) if data["version"] >= 7 else set()
+                if data["version"] >= 13:
+                    optional.add("view_state")
                 if not isinstance(fields, dict) or not required <= fields.keys() <= required | optional:
                     raise ClipboardError("Неверные параметры графика")
                 series = read_series(fields["series"], allow_sampling=data["version"] >= 4,
                                      allow_variables=data["version"] >= 5, allow_curves=data["version"] >= 6,
                                      allow_style=data["version"] >= 7)
                 settings = {key: model(**fields[key]) for key, model in PLOT_DISPLAY_FIELDS.items() if key in fields}
+                if "view_state" in fields:
+                    settings["view_state"] = PlotViewState.from_fields(fields["view_state"])
                 region = PlotRegion(**{**fields, "series": series, **settings})
                 result.append(RegionFragment(region, entry["x_mm"], entry["y_mm"]))
                 continue
@@ -113,6 +139,10 @@ def decode_regions(payload: bytes) -> tuple[RegionFragment, ...]:
             optional = {"formatting", "cell_units"} if data["version"] >= 9 else {"formatting"}
             if data["version"] >= 10:
                 optional.add("structured_solvers")
+            if data["version"] >= 11:
+                optional.add("vector_orientation")
+            if data["version"] >= 12:
+                optional.add("enabled")
             if not required <= entry.keys() <= required | optional:
                 raise ClipboardError("Неверные поля области")
             if entry["type"] != "math":
@@ -128,11 +158,13 @@ def decode_regions(payload: bytes) -> tuple[RegionFragment, ...]:
             formatting = DisplaySettings(**entry["formatting"]) if "formatting" in entry else None
             if formatting is not None and formatting.decimal_places > DEFAULT_LIMITS.max_precision:
                 raise ClipboardError("Превышена точность представления в буфере")
-            display = RegionDisplay(unit, formatting, cell_units=entry.get("cell_units", ()))
+            display = RegionDisplay(unit, formatting, cell_units=entry.get("cell_units", ()),
+                                    vector_orientation=entry.get("vector_orientation", VectorOrientation.BY_SHAPE))
             layout = entry.get("structured_solvers", [])
             if not isinstance(layout, list) or len(layout) > DEFAULT_LIMITS.max_ast_nodes:
                 raise ClipboardError("Недопустимый список структурных вызовов")
-            region = MathRegion(entry["source"], display=display, draft=draft, structured_solvers=tuple(layout))
+            region = MathRegion(entry["source"], display=display, draft=draft, structured_solvers=tuple(layout),
+                                enabled=entry.get("enabled", True))
             _ = region.tree
             result.append(RegionFragment(region, entry["x_mm"], entry["y_mm"]))
         if data['version']==2 and not any(isinstance(f.content,TextRegion) for f in result):
@@ -162,10 +194,17 @@ def decode_regions(payload: bytes) -> tuple[RegionFragment, ...]:
 
 def instantiate_regions(fragments: tuple[RegionFragment, ...], anchor: Position, grid: GridSettings,
                         *, bypass_snap: bool = False) -> tuple[Region, ...]:
+    def copied(region, position):
+        identifier = str(uuid4())
+        if isinstance(region, PlotRegion) and not isinstance(region.series, CurveSeries) and region.view_state.pin:
+            pin = replace(region.view_state.pin, curve_id=identifier)
+            region = replace(region, view_state=replace(region.view_state, pin=pin))
+        return replace(region, id=identifier, position=position)
+
     try:
         positions = translate_points(tuple((f.x_mm, f.y_mm) for f in fragments), anchor.x_mm, anchor.y_mm,
                                      grid, bypass_snap=bypass_snap)
-        return tuple(replace(f.content, id=str(uuid4()), position=position) for f, position in zip(fragments, positions))
+        return tuple(copied(f.content, position) for f, position in zip(fragments, positions))
     except ValueError as error:
         raise ClipboardError(str(error)) from error
 
@@ -179,5 +218,7 @@ def expression_from_regions(payload: bytes) -> ClipboardData:
         raise ClipboardError('Текстовую область нельзя вставить внутрь формулы. Завершите редактирование.')
     if isinstance(regions[0].content, PlotRegion):
         raise ClipboardError("График можно вставить только на лист. Завершите редактирование формулы.")
+    if isinstance(regions[0].content, ImageRegion):
+        raise ClipboardError("Изображение можно вставить только на лист. Завершите редактирование формулы.")
     tree = regions[0].content.tree
     return ClipboardData(plain_expression(tree), encode_tree(tree))

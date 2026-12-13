@@ -9,7 +9,7 @@ from equaxis.engine import EngineError, parse, serialize
 from equaxis.engine.ast import Assignment, IndexAssignment, NumericResult, SymbolicResult
 from equaxis.engine.settings import DisplaySettings
 from equaxis.engine.limits import DEFAULT_LIMITS
-from equaxis.engine.matrix_display import CellUnits, validate_cell_units
+from equaxis.engine.matrix_display import CellUnits, VectorOrientation, validate_cell_units
 from equaxis.math_editor.model import (
     EMPTY, Editable, EditNode, Placeholder, _limit_issue, from_ast, structured_solvers, to_ast, with_solver_layouts,
 )
@@ -35,13 +35,16 @@ class RegionDisplay:
     formatting: DisplaySettings = field(default_factory=DisplaySettings)
     inherit: bool = True
     cell_units: CellUnits = ()
+    vector_orientation: VectorOrientation = VectorOrientation.BY_SHAPE
 
     def __init__(self, result_unit: str | None = None, formatting: DisplaySettings | None = None,
-                 inherit: bool | None = None, *, cell_units: CellUnits = ()):
+                 inherit: bool | None = None, *, cell_units: CellUnits = (),
+                 vector_orientation: VectorOrientation = VectorOrientation.BY_SHAPE):
         object.__setattr__(self,'result_unit',result_unit)
         object.__setattr__(self,'formatting',DisplaySettings() if formatting is None else formatting)
         object.__setattr__(self,'inherit',formatting is None if inherit is None else inherit)
         object.__setattr__(self, 'cell_units', validate_cell_units(cell_units))
+        object.__setattr__(self, 'vector_orientation', VectorOrientation(vector_orientation))
         self.__post_init__()
 
     def __post_init__(self) -> None:
@@ -69,11 +72,14 @@ class MathRegion:
     kind: Literal["math"] = field(default="math", init=False)
     draft: Editable | None = None
     structured_solvers: tuple[int, ...] = ()
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.source, str):
             raise ValueError("Formula source must be text")
         validate_region_id(self.id)
+        if type(self.enabled) is not bool:
+            raise ValueError("Invalid calculation state")
         if not isinstance(self.position, Position) or not isinstance(self.display, RegionDisplay):
             raise ValueError("Invalid region settings")
         if self.draft is not None:

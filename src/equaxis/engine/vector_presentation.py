@@ -13,7 +13,7 @@ from .presentation import QuantityMatrixPresentation, UnitPresentation
 from .settings import DisplaySettings
 
 if TYPE_CHECKING:
-    from .isolated import IsolatedResult
+    from .isolated import IsolatedResult, MatrixPresentation
 
 VectorValue = MatrixValue | QuantityMatrixValue
 
@@ -32,6 +32,7 @@ class VectorPreview:
     number_text: str | None = None
     undefined_count: int = 0
     quantity_sample: QuantityMatrixPresentation | None = None
+    matrix_sample: 'MatrixPresentation | None' = None
 
 
 def is_large_vector(value: object) -> bool:
@@ -60,6 +61,7 @@ def vector_presentation(value: VectorValue, display: DisplaySettings, result: 'I
     edge = VECTOR_PREVIEW_EDGE
     common = None
     sample = None
+    matrix_sample = None
     dimension = None
     default_unit = None
     if isinstance(value, QuantityMatrixValue):
@@ -79,6 +81,9 @@ def vector_presentation(value: VectorValue, display: DisplaySettings, result: 'I
         tail = _presentation(_sample(value, range(size - edge, size)), display, IsolatedResult(), budget)
     if head.diagnostic is not None or tail.diagnostic is not None:
         return replace(result, diagnostic=head.diagnostic or tail.diagnostic, status=IsolatedStatus.FORMAT_ERROR)
+    if head.matrix is not None and tail.matrix is not None:
+        rows, cols = (1, 2 * edge) if value.rows == 1 else (2 * edge, 1)
+        matrix_sample = replace(head.matrix, rows=rows, cols=cols, cells=head.matrix.cells + tail.matrix.cells)
     suffix = f" {unit_text(common)}" if common is not None else ""
     text = f'{result_text(head)} … {result_text(tail)}{suffix}  ({value.rows}×{value.cols})'
     check_output_length(len(text), budget.limits.max_output_length)
@@ -113,7 +118,7 @@ def vector_presentation(value: VectorValue, display: DisplaySettings, result: 'I
         copy_text, number_text = complete, numbers
     return replace(result, text=text, kind=PresentationKind.VECTOR_PREVIEW,
                    vector_preview=VectorPreview(value.rows, value.cols, common, copy_text, number_text,
-                                                len(value.undefined_indices), sample),
+                                                len(value.undefined_indices), sample, matrix_sample),
                    dimension=dimension, matrix_default_unit=default_unit)
 
 

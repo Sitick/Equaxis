@@ -1,15 +1,21 @@
 """Immutable document snapshots with stable, unique region identifiers."""
 
 from dataclasses import dataclass, field, replace
+from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
 
 from .regions import MathRegion, RegionDisplay
 from .plot import PlotRegion
+from .image import ImageRegion, MAX_DOCUMENT_IMAGE_PIXELS
 from .settings import GridSettings
 from .text import TextRegion, TextStyle
 from .pages import PageSettings
 
-Region = MathRegion | TextRegion | PlotRegion
+Region = MathRegion | TextRegion | PlotRegion | ImageRegion
+
+
+def takes_part_in_calculation(region: Region) -> bool:
+    return isinstance(region, PlotRegion) or isinstance(region, MathRegion) and region.enabled
 
 
 @dataclass(frozen=True)
@@ -28,6 +34,8 @@ class Worksheet:
             raise ValueError("Regions must be an immutable tuple of worksheet regions")
         if len({r.id for r in self.regions}) != len(self.regions):
             raise ValueError("Duplicate region ID")
+        if sum(r.image.width * r.image.height for r in self.regions if isinstance(r, ImageRegion)) > MAX_DOCUMENT_IMAGE_PIXELS:
+            raise ValueError("Суммарное разрешение изображений в листе превышает 48 Мп")
         if not isinstance(self.grid, GridSettings) or not isinstance(self.title, str):
             raise ValueError("Invalid worksheet settings")
         from .order import validate_row_height
@@ -51,14 +59,19 @@ class Worksheet:
 
     @property
     def calculation_regions(self) -> tuple[MathRegion | PlotRegion, ...]:
-        return tuple(r for r in self.regions if isinstance(r, (MathRegion, PlotRegion)))
+        return tuple(r for r in self.regions if takes_part_in_calculation(r))
 
     def calculation_snapshot(self) -> "Worksheet":
         regions = self.calculation_regions
         return self if len(regions) == len(self.regions) else replace(self, regions=regions)
 
     def effective_display(self, region: MathRegion) -> RegionDisplay:
-        return replace(region.display,formatting=self.display,inherit=False) if region.display.inherit else region.display
+        """Resolve the settings used by the calculation worker."""
+        display = region.display
+        if display.inherit or display.vector_orientation != VectorOrientation.BY_SHAPE:
+            return replace(display, formatting=self.display if display.inherit else display.formatting,
+                           inherit=False, vector_orientation=VectorOrientation.BY_SHAPE)
+        return display
 
     def region(self, identifier: str) -> Region:
         for region in self.regions:

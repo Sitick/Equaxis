@@ -16,6 +16,7 @@ from .model import (
     EMPTY, Editable, EditIssue, EditNode, Kind, Placeholder, _limit_issue, _validate_matrix_shape, from_ast, get_at, indexed,
     matrix, matrix_cell, to_ast, unit_draft, unit_expression, validate_edit_token, _STATEMENTS, _UNIT_PARTS,
 )
+from .navigation import editing_context
 from .selection import IndexFragment, IndexRange, LinearRange, MatrixFragment, MatrixRange, SubtreeRange, TextRange
 from .unit_editing import paste_unit_fragment, unit_range
 
@@ -465,7 +466,13 @@ def paste_content(
             Kind.ATTACH_UNIT, Kind.CONVERT_UNIT,
         ):
             return _paste_issue(state, "unit_requires_expression", "Для вставки единицы нужна позиция единицы")
+    trailing = _at_edge(tree, (), right=True)
+    end_context = editing_context(tree, trailing)
+    if get_at(tree, end_context.address).kind == Kind.ATTACH_UNIT and end_context.position == Position.AFTER:
+        # Match the position outside the unit reached by closing it with }.
+        trailing = end_context
     if replacement:
-        return replace_selection(state, tree, limits=limits)
+        return replace_selection(state, tree, limits=limits, cursor=trailing)
     address = cursor.address
-    return _commit(state, address, tree, _at_edge(tree, address, right=True), limits=limits)
+    destination = Cursor((*address, *trailing.address), trailing.position, trailing.offset)
+    return _commit(state, address, tree, destination, limits=limits)

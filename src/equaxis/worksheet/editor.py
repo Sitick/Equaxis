@@ -7,6 +7,7 @@ from PySide6.QtGui import QMouseEvent, QPainter, QPalette, QTransform, QWheelEve
 from PySide6.QtWidgets import QApplication
 
 from equaxis.math_editor.editor_widget import EditorWidget
+from equaxis.math_editor.layout import layout_editable
 from equaxis.math_editor.renderer import paint_layout
 
 from .geometry import validate_zoom
@@ -18,16 +19,19 @@ class WorksheetEditor(EditorWidget):
 
     def __init__(self, parent=None):
         self._anchor_fraction = QPointF()
+        self.calculation_enabled = True
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAutoFillBackground(False)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
 
-    def load_region(self, state, box) -> None:
+    def load_region(self, state, box, *, enabled: bool = True) -> None:
         self._clear_sequence()
         self.clear_history()
         self._state = state
-        self._box = box
+        self.calculation_enabled = enabled
+        self._box = (layout_editable(state.tree, self.font(), self, edit_units=self._edit_units)
+                     if box is not None and box.unit_aliases == "canonical" and self._edit_units is not None else box)
         self._editable = state.tree
         self._node = None
         self._preview_issue = self._diagnostic = self._diagnostic_address = None
@@ -62,7 +66,8 @@ class WorksheetEditor(EditorWidget):
         try:
             if self.box is not None:
                 painter.setWorldTransform(self._formula_transform())
-                paint_layout(painter, self.box, QPointF(), self.palette().color(QPalette.ColorRole.Text))
+                group = QPalette.ColorGroup.Active if self.calculation_enabled else QPalette.ColorGroup.Disabled
+                paint_layout(painter, self.box, QPointF(), self.palette().color(group, QPalette.ColorRole.Text))
                 self._paint_overlay(painter, self.palette())
         finally:
             painter.end()

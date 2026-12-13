@@ -1,8 +1,10 @@
 """Contextual native formatting controls; selection stays in the shared QTextEdit."""
 
+from __future__ import annotations
+
 from PySide6.QtCore import Qt, QSignalBlocker, QSize, QTimer
 from PySide6.QtGui import QAction, QFont, QTextCharFormat, QTextCursor, QTextListFormat, QTextBlockFormat, QColor, QTextFormat, QPalette
-from PySide6.QtWidgets import QApplication, QFontComboBox, QDoubleSpinBox, QDialog, QFormLayout, QCheckBox, QMenu, QToolButton, QWidgetAction
+from PySide6.QtWidgets import QApplication, QFontComboBox, QDoubleSpinBox, QDialog, QFormLayout, QCheckBox, QLabel, QMenu, QToolButton, QWidgetAction
 
 from equaxis.qt_dialogs import parameter_buttons, select_color
 from equaxis.worksheet.text import TextRegion, TextStyle
@@ -252,6 +254,26 @@ class TextControls:
         self.editor.setFocus()
         self.sync()
 
+    def _character_styles(self) -> list[TextStyle]:
+        if not self.window.editing_text:
+            return [self.window.document.text_defaults]
+        style = self.editor.region.style
+        cursor = self.editor.textCursor()
+        formats = []
+        if cursor.hasSelection():
+            start, end = cursor.selectionStart(), cursor.selectionEnd()
+            block = self.editor.document().findBlock(start)
+            while block.isValid() and block.position() < end:
+                iterator = block.begin()
+                while not iterator.atEnd():
+                    fragment = iterator.fragment()
+                    if (fragment.isValid() and fragment.position() < end
+                            and fragment.position() + fragment.length() > start):
+                        formats.append(style.with_format(read_format(fragment.charFormat(), style)))
+                    iterator += 1
+                block = block.next()
+        return formats or [style.with_format(read_format(self.editor.currentCharFormat(), style))]
+
     def sync(self,*args):
         active = self.window.editing_text
         self.family.setEnabled(active)
@@ -272,26 +294,7 @@ class TextControls:
             ('смешанный' if len(backgrounds)>1 else background or 'прозрачный'))
         foreground = self.window.palette().color(QPalette.ColorRole.WindowText)
         self.background_action.setIcon(text_icon('background',foreground,background))
-        if not active:
-            self.color_action.setIcon(text_icon('color',foreground))
-            self.alignment_action.setIcon(text_icon('left',foreground))
-            self.list_action.setIcon(text_icon('bullet',foreground))
-        if not active:
-            return
-        cursor = self.editor.textCursor()
-        formats = []
-        if cursor.hasSelection():
-            block = self.editor.document().findBlock(cursor.selectionStart())
-            while block.isValid() and block.position()<cursor.selectionEnd():
-                iterator = block.begin()
-                while not iterator.atEnd():
-                    fragment = iterator.fragment()
-                    if fragment.isValid() and fragment.position()<cursor.selectionEnd() and fragment.position()+fragment.length()>cursor.selectionStart():
-                        formats.append(self.editor.region.style.with_format(read_format(fragment.charFormat(),self.editor.region.style)))
-                    iterator += 1
-                block = block.next()
-        if not formats:
-            formats = [self.editor.region.style.with_format(read_format(cursor.charFormat(),self.editor.region.style))]
+        formats = self._character_styles()
         for field in ('bold','italic','underline','strike'):
             values = {getattr(fmt,field) for fmt in formats}
             action = self.actions[field]
@@ -315,7 +318,8 @@ class TextControls:
             self.size.setProperty('mixed',True)
             self.size.setToolTip('Смешанный размер текста')
             self.size.lineEdit().clear()
-        alignments = {block.blockFormat().alignment() for block in self.blocks()}
+        blocks = tuple(self.blocks()) if active else ()
+        alignments = {block.blockFormat().alignment() for block in blocks} or {ALIGNMENTS['left']}
         for key in ALIGNMENTS:
             self.actions[key].setChecked(len(alignments)==1 and bool(next(iter(alignments)) & ALIGNMENTS[key]))
             self.actions[key].setProperty('mixed',len(alignments)>1)
@@ -324,7 +328,7 @@ class TextControls:
         self.alignment_action.setProperty('mixed',len(alignments)>1)
         self.alignment_action.setToolTip('Выравнивание: '+('смешанное' if len(alignments)>1 else self.actions[alignment].text().lower()))
         kinds = {('number' if block.textList().format().style()==QTextListFormat.Style.ListDecimal else 'bullet')
-                 if block.textList() else 'no_list' for block in self.blocks()}
+                 if block.textList() else 'no_list' for block in blocks} or {'no_list'}
         for key in ('bullet','number','no_list'):
             self.actions[key].setChecked(kinds=={key})
         kind = next(iter(kinds)) if len(kinds)==1 else 'bullet'
@@ -356,9 +360,9 @@ class TextControls:
 
 
 class TextDefaultsDialog(QDialog):
-    def __init__(self,parent,style):
+    def __init__(self, parent, style: TextStyle, *, for_new_documents: bool = False):
         super().__init__(parent)
-        self.setWindowTitle('Общий стиль текста документа')
+        self.setWindowTitle("Настройки программы" if for_new_documents else "Общий стиль текста документа")
         self.original = style
         self.family = QFontComboBox()
         self.family.setCurrentFont(QFont(style.family))
@@ -367,6 +371,8 @@ class TextDefaultsDialog(QDialog):
         self.size.setValue(style.size_pt)
         self.flags = {}
         form = QFormLayout(self)
+        if for_new_documents:
+            form.addRow(QLabel("Стиль текста новых документов"))
         form.addRow('Шрифт',self.family)
         form.addRow('Размер, pt',self.size)
         for key,label in [('bold','Жирный'),('italic','Курсив'),('underline','Подчёркивание'),('strike','Зачёркивание')]:

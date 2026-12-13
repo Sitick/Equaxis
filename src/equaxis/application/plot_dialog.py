@@ -205,6 +205,7 @@ class PlotDialog(QDialog):
             (appearance_form if field == "title" else axes_form).addRow(caption, editor)
         self.unit_buttons = {}
         self.axis_controls = {}
+        self._preserved_axes = {key: getattr(region, f"{key[0]}_axis") for key in ("x_unit", "y_unit")}
         for key, title in (("x_unit", "Единица оси X"), ("y_unit", "Единица оси Y")):
             button = QPushButton(self._units[key] or "Автоматически")
             button.setAccessibleName(title)
@@ -452,22 +453,25 @@ class PlotDialog(QDialog):
         while parent is not None and not hasattr(parent, "calculation"):
             parent = parent.parentWidget()
         record = parent.calculation.controller.results.get(self.region.id) if parent is not None else None
-        dimension, automatic, displayed = None, None, ""
+        dimension, kind, automatic, displayed = None, None, None, ""
         plot = record.plot_data if record is not None else None
         if (isinstance(self.region.series, CurveSeries) and plot is not None and plot.axes is not None
                 and tuple(map(_curve_pair, self._curves)) == tuple(map(_curve_pair, self.region.series.curves))):
             axis = plot.axes[key == "y_unit"]
-            dimension, displayed = axis.dimension, axis.unit
-            if dimension != DIMENSIONLESS:
+            dimension, kind, displayed = axis.dimension, axis.kind, axis.unit
+            if kind is UnitKind.ANGLE:
+                automatic = "rad"
+            elif dimension != DIMENSIONLESS:
                 automatic = automatic_unit_source(dimension)
         custom = record.catalog if record is not None else ()
         current = self._units[key] or displayed
         recent = parent.recent_result_units if parent is not None else ()
         favorites = parent.favorite_units if parent is not None else ()
-        entries = tuple(entry for entry in unit_catalog(custom, dimension=dimension, kind=UnitKind.LINEAR,
+        entries = tuple(entry for entry in unit_catalog(custom, dimension=dimension, kind=kind,
                                                        current=current, preferred=recent, favorites=favorites)
-                        if entry.dimension != DIMENSIONLESS)
-        base_source = base_unit_source(dimension) if dimension not in (None, DIMENSIONLESS) else None
+                        if entry.kind in (UnitKind.LINEAR, UnitKind.ANGLE)
+                        and (entry.dimension != DIMENSIONLESS or entry.kind is UnitKind.ANGLE))
+        base_source = base_unit_source(dimension, kind) if dimension is not None and displayed else None
         dialog = CatalogDialog(self, self.unit_buttons[key].accessibleName(), entries,
                                result_source=current, base_source=base_source)
 
@@ -481,11 +485,12 @@ class PlotDialog(QDialog):
                     registry = catalog_registry(custom, for_range=True)
                     if old_source is None or new_source is None:
                         explicit = parse_unit(old_source or new_source, registry=registry)
-                        automatic_source = automatic_unit_source(explicit.dimension)
+                        automatic_source = ("rad" if explicit.kind is UnitKind.ANGLE
+                                            else automatic_unit_source(explicit.dimension))
                         old_source, new_source = old_source or automatic_source, new_source or automatic_source
                     old, new = (parse_unit(name, registry=registry) for name in (old_source, new_source))
-                    if old.dimension != new.dimension or any(unit.kind is not UnitKind.LINEAR for unit in (old, new)):
-                        raise ValueError("Для переноса диапазона требуются совместимые линейные единицы")
+                    if (old.dimension, old.kind) != (new.dimension, new.kind):
+                        raise ValueError("Для переноса диапазона требуются совместимые единицы")
                     axis = controls.value()
                     bounds = tuple(float(Rational(str(bound)) * old.scale / new.scale)
                                    for bound in (axis.minimum, axis.maximum))
@@ -495,6 +500,8 @@ class PlotDialog(QDialog):
                     self._set_status(f"Диапазон {key[0].upper()}: {detail}")
                     return
                 controls.set_range(converted.minimum, converted.maximum)
+                if axis == self._preserved_axes[key]:
+                    self._preserved_axes[key] = converted
             if parent is not None:
                 parent.remember_result_unit(self._units[key])
                 parent.remember_result_unit(source)
@@ -524,8 +531,13 @@ class PlotDialog(QDialog):
             appearance = PlotAppearance(self.antialias.currentData(), major.isChecked(), minor.isChecked(),
                                         _opacity_intensity(major_level.value(), self.region.appearance.major_intensity),
                                         _opacity_intensity(minor_level.value(), self.region.appearance.minor_intensity))
-            self._value = replace(self.region, series=series, x_axis=self.axis_controls["x_unit"].value(),
-                                  y_axis=self.axis_controls["y_unit"].value(), appearance=appearance,
+            x_axis = self.axis_controls["x_unit"].value()
+            y_axis = self.axis_controls["y_unit"].value()
+            state = self.region.view_state
+            state = replace(state, x=state.x if x_axis == self._preserved_axes["x_unit"] else None,
+                            y=state.y if y_axis == self._preserved_axes["y_unit"] else None)
+            self._value = replace(self.region, series=series, x_axis=x_axis, y_axis=y_axis,
+                                  view_state=state, appearance=appearance,
                                   **{name: field.text() for name, field in self.labels.items()})
         except ValueError as error:
             self._set_status(str(error))

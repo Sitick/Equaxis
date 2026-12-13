@@ -22,6 +22,8 @@ from .plot import PlotRegion
 from .plot_item import VectorPlotItem
 from .regions import MathRegion
 from .text import TextRegion
+from .image import ImageRegion
+from .image_item import ImageItem
 from .text_item import TextItem
 from .view import FormulaItem
 
@@ -121,6 +123,8 @@ def _current_results(document: Worksheet, calculation: CalculationController | N
     formatted = calculation.results_for_copy(previous)
     records = dict(calculation.results)
     for region in document.math_regions:
+        if not region.enabled:
+            continue
         before = previous[region.id]
         record = records[region.id]
         if record.phase == ResultPhase.SUCCESS and wants_result(region) and (
@@ -146,7 +150,9 @@ class PrintDocument:
         bounds = []
         for order, region in enumerate(document.regions):
             first_issue = len(issues)
-            if isinstance(region, TextRegion):
+            if isinstance(region, ImageRegion):
+                item = ImageItem(region, view)
+            elif isinstance(region, TextRegion):
                 if not (region.background or region.plain_text.strip() or any(p.list_kind for p in region.paragraphs)):
                     continue
                 item = TextItem(region, view, paper=True)
@@ -201,6 +207,8 @@ class PrintDocument:
         presentation = record.presentation
         diagnostic = presentation.diagnostic if presentation is not None else None
         if isinstance(region, MathRegion):
+            if not region.enabled:
+                return FormulaItem(region, view, paper=True)
             if region.draft is not None or not region.source.strip():
                 if record.phase != ResultPhase.INCOMPLETE:
                     diagnostic = Diagnostic("incomplete_expression", "Незавершённое выражение")

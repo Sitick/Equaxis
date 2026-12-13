@@ -8,17 +8,18 @@ from equaxis.engine.functions import SERIES_TRANSFORMATIONS, SYMBOLIC_TRANSFORMA
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits
 from equaxis.units.constants import builtin_constant
 
-from .cursor import Cursor, Position, _at_edge
+from .cursor import Cursor, Position, _at_edge, parameters_owner
 from .editing import (
     CommandResult, EditorState, _commit, _finished_operand, _insert_infix, _leaf_cursor,
-    _linear_parent, delete_character, delete_selection, replace_selection,
+    _linear_parent, delete_character, delete_selection, remove_definition_parameters, replace_selection,
 )
-from .selection import IndexRange, LinearRange, MatrixRange, SubtreeRange, TextRange
+from .navigation import editing_context
+from .selection import DefinitionParametersRange, IndexRange, LinearRange, MatrixRange, SubtreeRange, TextRange
 from .model import (
     CALCULUS_KINDS, EMPTY, Address, Editable, EditIssue, EditNode, Kind, Placeholder, _RESULT_KINDS, _STATEMENTS, _UNIT_PARTS, call, get_at, group, indexed,
     _walk, name, number, replace_at, root, square_root, to_ast,
 )
-from .unit_editing import delete_unit, type_unit, unit_range
+from .unit_editing import declare_unit, delete_unit, type_unit, unit_range
 
 
 class Command(StrEnum):
@@ -27,6 +28,7 @@ class Command(StrEnum):
     SQUARE_ROOT = "\\"
     ROOT = "root"
     SOLVE = "solve"
+    SOLVE_SYMBOLIC = "solve_symbolic"
     NSOLVE_INITIAL = "nsolve_initial"
     NSOLVE_INTERVAL = "nsolve_interval"
     VECTORIZE = "vectorize"
@@ -64,6 +66,25 @@ _BINARY = {Command.FRACTION, Command.POWER, Command.AND, Command.XOR, Command.OR
 _RESULT_COMMANDS = {Command.RESULT: Kind.RESULT, Command.SYMBOLIC_RESULT: Kind.SYMBOLIC_RESULT}
 _STATEMENT_COMMANDS = (Command.ASSIGN, *_RESULT_COMMANDS)
 _CALL_RANGE_GROUP = "Диапазон с шагом или среди нескольких аргументов заключите в скобки"
+LOGICAL_INFIX = (Command.AND, Command.OR, Command.XOR)
+
+
+def logical_word(state: EditorState) -> CommandResult | None:
+    """Commit a reserved prefix word when a separator ends the identifier."""
+    cursor = _leaf_cursor(state)
+    node = get_at(state.tree, cursor.address)
+    if (not isinstance(node, EditNode) or node.kind != Kind.NAME
+            or cursor.position != Position.TEXT or cursor.offset != len(node.token)):
+        return None
+    path = cursor.address
+    if not path and node.token == "unit":
+        return declare_unit(state)
+    if node.token == "not":
+        return _commit(state, path, EditNode(Kind.UNARY, (EMPTY,), "not"), Cursor((*path, 0), Position.SLOT))
+    if node.token in ("true", "false"):
+        value = EditNode(Kind.BOOLEAN, token=node.token == "true")
+        return _commit(state, path, value, Cursor(path, Position.AFTER))
+    return None
 
 
 def _reject(state: EditorState, code: str, message: str) -> CommandResult:
@@ -90,6 +111,20 @@ def toggle_vectorize_undefined(
     node = get_at(state.tree, address)
     token = None if node.token == "undefined" else "undefined"
     return _commit(state, address, replace(node, token=token), state.cursor, limits=limits)
+
+
+def remove_vectorization(state: EditorState, address: Address) -> CommandResult:
+    node = get_at(state.tree, address)
+    if not isinstance(node, EditNode) or node.kind != Kind.VECTORIZE:
+        return CommandResult(state)
+    operand = node.children[0]
+    cursor = state.cursor
+    depth = len(address)
+    if cursor.address == address:
+        cursor = _at_edge(operand, address, right=cursor.position == Position.AFTER)
+    elif cursor.address[:depth] == address:
+        cursor = replace(cursor, address=(*address, *cursor.address[depth + 1:]))
+    return _commit(state, address, operand, cursor)
 
 
 def set_result_operator(
@@ -241,7 +276,7 @@ def insert_transformation_call(
 
 def _insert_calculus(
     state: EditorState, kind: Kind, count: int, token: str | None, limits: EvaluationLimits,
-    *, heading: tuple[Editable, ...] = (),
+    *, heading: tuple[Editable, ...] = (), trailing: tuple[Editable, ...] = (),
 ) -> CommandResult:
     selected = state.selected
     if isinstance(selected, (SubtreeRange, LinearRange)):
@@ -253,7 +288,7 @@ def _insert_calculus(
     if operand is None or isinstance(operand, EditNode) and operand.kind in (*_STATEMENTS, Kind.UNIT, *_UNIT_PARTS):
         return _reject(state, "invalid_operand", "Выделите выражение или установите курсор в пустую позицию")
     fields = (EMPTY,) * (count - 1)
-    element = EditNode(kind, (*heading, operand, *fields), token)
+    element = EditNode(kind, (*heading, operand, *fields, *trailing), token)
     first_empty = len(heading) + (0 if operand == EMPTY else 1)
     cursor = (Cursor((first_empty,), Position.SLOT) if first_empty < len(element.children)
               else _at_edge(element, (), right=True))
@@ -286,6 +321,7 @@ def insert_infinite_bound(state: EditorState, *, limits: EvaluationLimits = DEFA
 
 _SOLVER_TEMPLATES = {
     Command.SOLVE: ("solve", 2),
+    Command.SOLVE_SYMBOLIC: ("solve", 2),
     Command.NSOLVE_INITIAL: ("nsolve", 3),
     Command.NSOLVE_INTERVAL: ("nsolve", 4),
 }
@@ -294,11 +330,14 @@ _SOLVER_TEMPLATES = {
 def execute(
     state: EditorState, command: Command, *, limits: EvaluationLimits = DEFAULT_LIMITS,
 ) -> CommandResult:
+    if isinstance(state.selected, DefinitionParametersRange):
+        return _reject(state, "invalid_operand", "Установите курсор внутри параметра или выделите выражение")
     if command in _SOLVER_TEMPLATES:
         if state.selected is not None:
             return _reject(state, "invalid_operand", "Установите курсор в пустую позицию")
         function, count = _SOLVER_TEMPLATES[command]
-        return _insert_calculus(state, Kind.CALL, count, None, limits, heading=(name(function),))
+        trailing = (name("symbolic"),) if command == Command.SOLVE_SYMBOLIC else ()
+        return _insert_calculus(state, Kind.CALL, count, None, limits, heading=(name(function),), trailing=trailing)
     if command == Command.TOGGLE_VECTORIZE_UNDEFINED:
         return toggle_vectorize_undefined(state, limits=limits)
     if command == Command.NAME_SUBSCRIPT:
@@ -650,10 +689,27 @@ def _close_index(state: EditorState, limits: EvaluationLimits) -> CommandResult:
 
 
 def delete(state: EditorState, *, backward: bool) -> CommandResult:
+    selected = state.selected
+    if isinstance(selected, SubtreeRange):
+        node = get_at(state.tree, selected.address)
+        if isinstance(node, EditNode) and node.kind == Kind.VECTORIZE:
+            return remove_vectorization(state, selected.address)
+    if selected is not None:
+        return delete_selection(state)
+    cursor = state.cursor
+    if not backward and isinstance(state.tree, EditNode) and state.tree.kind in _RESULT_KINDS:
+        operand = state.tree.children[0]
+        edge = _at_edge(operand, (0,), right=True)
+        if cursor == edge or cursor == editing_context(state.tree, edge):
+            return _commit(state, (), operand, replace(cursor, address=cursor.address[1:]))
+    if backward == (cursor.position == Position.PARAMETERS_AFTER):
+        if (definition := parameters_owner(state.tree, cursor)) is not None:
+            parameters = get_at(state.tree, definition).children[1:-1]
+            if all(isinstance(parameter, Placeholder) for parameter in parameters):
+                return remove_definition_parameters(state, definition)
+            return _reject(state, "parameters_not_selected", "Сначала выделите список параметров")
     if (result := delete_unit(state, backward=backward)) is not None:
         return result
-    if state.selected is not None:
-        return delete_selection(state)
     if state.cursor.position == Position.DIRECTION:
         return insert_limit(state)
     if (backward and state.cursor == Cursor((), Position.AFTER) and isinstance(state.tree, EditNode)
@@ -662,11 +718,15 @@ def delete(state: EditorState, *, backward: bool) -> CommandResult:
     edited = delete_character(state, backward=backward)
     if edited is not state:
         return CommandResult(edited)
-    cursor = state.cursor
     path = cursor.address
     if cursor.position == Position.SLOT and path:
         address, index = path[:-1], path[-1]
         parent = get_at(state.tree, address)
+        if parent.kind == Kind.DEFINITION and 0 < index < len(parent.children) - 1:
+            if len(parent.children) == 3:
+                return remove_definition_parameters(state, address)
+            element = replace(parent, children=parent.children[:index] + parent.children[index + 1:])
+            return _commit(state, address, element, _at_edge(element.children[index], path))
         if parent.kind == Kind.CALL and index:
             if address == (1,) and state.tree.kind == Kind.SYMBOLIC_RESULT:
                 return CommandResult(state)
@@ -686,12 +746,14 @@ def delete(state: EditorState, *, backward: bool) -> CommandResult:
             element = replace(parent, children=parent.children[:2])
             return _commit(state, address, element, Cursor(address, Position.AFTER))
         if parent.kind == Kind.VECTORIZE:
-            return _commit(state, address, EMPTY, Cursor(address, Position.SLOT))
+            return CommandResult(state)
     elif cursor.position == (Position.AFTER if backward else Position.BEFORE):
         address = path
     else:
         return CommandResult(state)
     node = get_at(state.tree, address)
+    if isinstance(node, EditNode) and node.kind == Kind.VECTORIZE:
+        return remove_vectorization(state, address)
     if not backward and isinstance(node, EditNode) and node.kind == Kind.UNARY and node.token in ("+", "-"):
         element = node.children[0]
     else:
@@ -708,7 +770,7 @@ def _without_operator(node: Editable) -> Editable | None:
     match node.kind:
         case Kind.BUILTIN_CONSTANT:
             return EMPTY
-        case (Kind.FACTORIAL | Kind.RESULT | Kind.SYMBOLIC_RESULT | Kind.VECTORIZE
+        case (Kind.FACTORIAL | Kind.RESULT | Kind.SYMBOLIC_RESULT
               | Kind.DERIVATIVE | Kind.INTEGRAL | Kind.LIMIT | Kind.DISCRETE_RANGE):
             return children[0]
         case Kind.BINARY | Kind.COMPARISON | Kind.ASSIGNMENT:

@@ -16,7 +16,10 @@ from .model import (
     Address, EMPTY, Editable, EditIssue, EditNode, Kind, Placeholder, _STATEMENTS, _limit_issue, get_at, indexed, name,
     number, replace_at,
 )
-from .selection import IndexFragment, IndexRange, LinearRange, MatrixFragment, MatrixRange, SelectedRange, Selection, SubtreeRange, TextRange
+from .selection import (
+    DefinitionParametersRange, IndexFragment, IndexRange, LinearRange, MatrixFragment, MatrixRange,
+    SelectedRange, Selection, SubtreeRange, TextRange,
+)
 
 
 _OPERATOR_KINDS = {Kind.BINARY: Binary, Kind.COMPARISON: Comparison, Kind.FACTORIAL: Factorial, Kind.UNARY: Unary,
@@ -57,9 +60,9 @@ class EditorState:
     def selected(self) -> SelectedRange | None:
         return self.selection.normalized(self.tree) if self.selection is not None else None
 
-    def move(self, cursor: Cursor, *, extend: bool = False) -> EditorState:
+    def move(self, cursor: Cursor, *, extend: bool = False, structural: bool = False) -> EditorState:
         anchor = self.selection.anchor if self.selection is not None else self.cursor
-        selection = Selection(anchor, cursor) if extend and cursor != anchor else None
+        selection = Selection(anchor, cursor, structural=structural) if extend and cursor != anchor else None
         return replace(self, cursor=cursor, selection=selection)
 
     def select_all(self) -> EditorState:
@@ -68,8 +71,16 @@ class EditorState:
     def select_cells(self, path: Address, anchor: Cursor, active: Cursor) -> EditorState:
         return EditorState(self.tree, active, Selection(anchor, active, path))
 
+    def select_definition_parameters(self, path: Address, *, forward: bool = True) -> EditorState:
+        region = DefinitionParametersRange(path)
+        anchor = region.edge(self.tree, right=not forward)
+        active = region.edge(self.tree, right=forward)
+        return self.move(anchor).move(active, extend=True)
+
     def expand_selection(self) -> EditorState:
         selected = self.selected
+        if selected is None and self.cursor.position == Position.PARAMETERS_AFTER:
+            return self.select_definition_parameters(self.cursor.address[:-1], forward=False)
         address = self.cursor.address if selected is None else selected.address
         region: SubtreeRange | IndexRange
         index_child = None
@@ -78,13 +89,16 @@ class EditorState:
                 return self
             index_child = address[-1]
             address = address[:-1]
-        if isinstance(selected, (IndexRange, MatrixRange)):
+        if isinstance(selected, (DefinitionParametersRange, IndexRange, MatrixRange)):
             region = SubtreeRange(address)
         else:
             if address and isinstance(get_at(self.tree, address), Placeholder):
                 index_child = address[-1]
                 address = address[:-1]
             node = get_at(self.tree, address)
+            if (isinstance(node, EditNode) and node.kind == Kind.DEFINITION and index_child is not None
+                    and (0 < index_child < len(node.children) - 1 or index_child == 0 and len(node.children) == 2)):
+                return self.select_definition_parameters(address, forward=self.selection is None or self.selection.forward)
             region = (
                 IndexRange(address)
                 if index_child in (1, 2) and isinstance(node, EditNode) and node.kind == Kind.INDEX
@@ -220,7 +234,10 @@ def replace_selection(
         return edit_text(state, selected, content, limits=limits)
     if isinstance(selected, SubtreeRange) and not isinstance(content, str):
         address = selected.address
-        return _commit(state, address, content, _at_edge(content, address, right=True), limits=limits)
+        destination = _at_edge(content, address, right=True) if cursor is None else replace(
+            cursor, address=(*address, *cursor.address),
+        )
+        return _commit(state, address, content, destination, limits=limits)
     if isinstance(selected, LinearRange) and not isinstance(content, str):
         if not selected.editable:
             return CommandResult(state, EditIssue(
@@ -250,9 +267,19 @@ def replace_indices(
 def delete_selection(state: EditorState) -> CommandResult:
     from .unit_editing import delete_unit
 
-    if state.selected is not None and (result := delete_unit(state, backward=True)) is not None:
+    selected = state.selected
+    if isinstance(selected, DefinitionParametersRange):
+        return remove_definition_parameters(state, selected.address)
+    if selected is not None and (result := delete_unit(state, backward=True)) is not None:
         return result
-    return replace_selection(state, "" if isinstance(state.selected, TextRange) else EMPTY)
+    return replace_selection(state, "" if isinstance(selected, TextRange) else EMPTY)
+
+
+def remove_definition_parameters(state: EditorState, address: Address) -> CommandResult:
+    definition = get_at(state.tree, address)
+    target, body = definition.children[0], definition.children[-1]
+    assignment = EditNode(Kind.ASSIGNMENT, (target, body))
+    return _commit(state, address, assignment, _at_edge(target, (*address, 0), right=True))
 
 
 def insert_character(state: EditorState, character: str) -> EditorState:

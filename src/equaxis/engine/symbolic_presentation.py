@@ -6,7 +6,7 @@ import json
 import sympy as sp
 
 from equaxis.units.constants import BUILTIN_CONSTANTS
-from equaxis.units import SI_REGISTRY, UnitDefinition
+from equaxis.units import SI_REGISTRY, UnitDefinition, UnitKind
 from equaxis.units.parser import parse_unit_syntax
 
 from .ast import AttachUnit, Binary, Call, ConstantReference, Expression, Group, MatrixLiteral, Name, Number, Unary, UnitReference
@@ -227,7 +227,8 @@ def _coordinate_expression(name: str, unit: str) -> Expression:
 
 
 def _dimensional_expression(value: SymbolicValue, budget: EvaluationBudget, *, base: bool = False,
-                            infinity: int = 0, series: bool = False, attach: bool = True) -> Expression:
+                            infinity: int = 0, series: bool = False, attach: bool = True,
+                            fraction_form: bool = False) -> Expression:
     number = value.number
     source = None
     if value.dimensional:
@@ -244,6 +245,9 @@ def _dimensional_expression(value: SymbolicValue, budget: EvaluationBudget, *, b
             source = base_unit_source(value.dimension, value.kind)
     if infinity:
         expression = Name("infinity") if infinity == 1 else Unary("-", Name("infinity"))
+    elif fraction_form and (parts := number.as_numer_denom())[1] != 1:
+        numerator, denominator = (_expression(part, budget, value.coordinates) for part in parts)
+        expression = Binary("/", numerator, denominator)
     else:
         expression = _expression(number, budget, value.coordinates)
     return AttachUnit(expression, UnitReference(source)) if source and attach else expression
@@ -287,12 +291,15 @@ def symbolic_matrix_presentation(
         if isinstance(cell, UndefinedValue):
             budget.consume(None)
             unit = selected or (None if base else cell.preferred_unit)
-            if not common and cell.dimension is not None and not cell.dimension.is_dimensionless:
-                return AttachUnit(Name("undefined"), UnitReference(unit_source(unit, cell.dimension)))
+            if not common and cell.dimension is not None and (
+                not cell.dimension.is_dimensionless or cell.kind is UnitKind.ANGLE
+            ):
+                return AttachUnit(Name("undefined"), UnitReference(unit_source(unit, cell.dimension, cell.kind)))
             return Name("undefined")
         if common or selected is not None:
             cell = replace(cell, preferred_unit=selected)
-        return _dimensional_expression(cell, budget, base=(base or common) and selected is None, attach=not common)
+        return _dimensional_expression(cell, budget, base=(base or common) and selected is None, attach=not common,
+                                       fraction_form=value.formal)
 
     def matrix_source(shape, cells):
         expression = MatrixLiteral(*shape, cells)
@@ -302,7 +309,9 @@ def symbolic_matrix_presentation(
 
     if not compact:
         source = matrix_source(value.shape, tuple(map(convert, range(count))))
-        return source, parse_symbolic_presentation(source, limits, transformed=value.transformed, formal=value.formal), None
+        presentation = parse_symbolic_presentation(source, limits, transformed=value.transformed,
+                                                   formal=value.formal)
+        return source, presentation, None
 
     edge = VECTOR_PREVIEW_EDGE
     indices = (*range(edge), *range(count - edge, count))

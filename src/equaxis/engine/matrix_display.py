@@ -1,6 +1,7 @@
-"""Display-unit selection for numeric and symbolic matrix presentations."""
+"""Display settings and unit selection for numeric and symbolic matrix presentations."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH, UnitDefinition, UnitKind
 from equaxis.units.display import base_unit_source, unit_factor_key
@@ -13,6 +14,12 @@ from .limits import fail_limit
 CellUnits = tuple[tuple[int, int, str], ...]
 CellPositions = tuple[tuple[int, int], ...]
 MAX_CELL_COORDINATE = 100_000
+
+
+class VectorOrientation(StrEnum):
+    BY_SHAPE = "by_shape"
+    VERTICAL = "vertical"
+    HORIZONTAL = "horizontal"
 
 
 def validate_cell_units(entries) -> CellUnits:
@@ -31,28 +38,28 @@ def validate_cell_units(entries) -> CellUnits:
     return tuple((row, col, units[row, col]) for row, col in sorted(units))
 
 
-def linear_display_unit(source, dimension, registry, budget):
+def matrix_display_unit(source, dimension, registry, budget, *, kind=UnitKind.LINEAR):
     unit = parse_unit(source, registry=registry, budget=budget)
     if unit.dimension != dimension:
         fail_limit("incompatible_dimensions", "Единица результата имеет другую размерность")
-    if unit.kind is not UnitKind.LINEAR:
-        fail_limit("incompatible_quantity_kinds", "Матрица требует линейной единицы")
+    if unit.kind is not kind:
+        fail_limit("incompatible_quantity_kinds", "Единица не соответствует виду величины")
     return unit
 
 
-def compatible_cell_units(shape, dimension_at, entries: CellUnits, registry, budget):
+def compatible_cell_units(shape, signature_at, entries: CellUnits, registry, budget):
     rows, cols = shape
     parsed = {}
     compatible = {}
     discarded = []
     for row, col, source in entries:
         index = row * cols + col
-        dimension = dimension_at(index) if row < rows and col < cols else None
-        if dimension is not None and not dimension.is_dimensionless:
-            key = source, dimension
+        dimension, kind = signature_at(index) if row < rows and col < cols else (None, None)
+        if dimension is not None and (not dimension.is_dimensionless or kind is UnitKind.ANGLE):
+            key = source, dimension, kind
             if key not in parsed:
                 try:
-                    parsed[key] = linear_display_unit(source, dimension, registry, budget)
+                    parsed[key] = matrix_display_unit(source, dimension, registry, budget, kind=kind)
                 except EngineError as error:
                     if error.diagnostic.code == "operation_limit_exceeded":
                         raise
@@ -64,9 +71,9 @@ def compatible_cell_units(shape, dimension_at, entries: CellUnits, registry, bud
     return compatible, tuple(discarded)
 
 
-def unit_source(unit: Unit | None, dimension) -> str:
+def unit_source(unit: Unit | None, dimension, kind=UnitKind.LINEAR) -> str:
     if unit is None:
-        return base_unit_source(dimension)
+        return base_unit_source(dimension, kind)
     return unit.symbol if isinstance(unit, UnitDefinition) else " ".join(unit.source.split())
 
 
@@ -77,14 +84,14 @@ class MatrixDisplayUnits:
     common_source: str
 
     @classmethod
-    def select(cls, dimension, size, default, overrides):
-        source = unit_source(default, dimension) if dimension is not None else ""
+    def select(cls, dimension, size, default, overrides, *, kind=UnitKind.LINEAR):
+        source = unit_source(default, dimension, kind) if dimension is not None else ""
         if source and overrides:
-            sources = {unit_source(unit, dimension) for unit in overrides.values()}
+            sources = {unit_source(unit, dimension, kind) for unit in overrides.values()}
             if len(overrides) < size:
                 sources.add(source)
             else:
-                source = unit_source(overrides[0], dimension)
+                source = unit_source(overrides[0], dimension, kind)
             if len({unit_factor_key(parse_unit_syntax(spelling), spelling) for spelling in sources}) != 1:
                 source = ""
         return cls(default, overrides, source)

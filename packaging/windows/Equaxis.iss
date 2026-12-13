@@ -81,10 +81,68 @@ const
   Inventory = 'installed-files.txt';
   BackupName = '.equaxis-update';
   AppMutexName = '{#AppModelId}.WindowsApp';
+  StageCount = 7;
 
 var
   PreviousPath, PreviousVersion, DeployedPath: String;
   AllowDowngrade, SetupSucceeded, CommitFailed: Boolean;
+  DeploymentProgress: TOutputProgressWizardPage;
+  RegistrationProgress: TNewProgressBar;
+  RegistrationStageLabel: TNewStaticText;
+
+function StageNumberText(Number: Integer): String;
+begin
+  Result := Format('Этап %d из %d', [Number, StageCount]);
+end;
+
+procedure InitializeWizard();
+begin
+  if not WizardSilent then
+  begin
+    DeploymentProgress := CreateOutputProgressPage('Установка Equaxis', 'Подготовка локальных компонентов');
+    RegistrationProgress := TNewProgressBar.Create(WizardForm);
+    RegistrationProgress.Parent := WizardForm.InstallingPage;
+    RegistrationProgress.SetBounds(WizardForm.ProgressGauge.Left, WizardForm.ProgressGauge.Top,
+      WizardForm.ProgressGauge.Width, WizardForm.ProgressGauge.Height);
+    RegistrationProgress.Anchors := WizardForm.ProgressGauge.Anchors;
+    RegistrationProgress.Max := StageCount;
+    RegistrationStageLabel := TNewStaticText.Create(WizardForm);
+    RegistrationStageLabel.Parent := WizardForm.InstallingPage;
+    RegistrationStageLabel.Left := RegistrationProgress.Left;
+    RegistrationStageLabel.Top := RegistrationProgress.Top + RegistrationProgress.Height + ScaleY(8);
+    RegistrationStageLabel.Caption := StageNumberText(StageCount);
+    WizardForm.ProgressGauge.Visible := False;
+    WizardForm.FilenameLabel.Visible := False;
+  end;
+end;
+
+procedure DeploymentStage(const Stage: String);
+var
+  Caption: String;
+  Number: Integer;
+begin
+  if Stage = 'unpack' then begin Number := 1; Caption := 'Распаковка компонентов…'; end
+  else if Stage = 'python' then begin Number := 2; Caption := 'Подготовка Python…'; end
+  else if Stage = 'venv' then begin Number := 3; Caption := 'Создание виртуального окружения…'; end
+  else if Stage = 'dependencies' then begin Number := 4; Caption := 'Установка зависимостей…'; end
+  else if Stage = 'application' then begin Number := 5; Caption := 'Установка Equaxis…'; end
+  else if Stage = 'verify' then begin Number := 6; Caption := 'Проверка окружения…'; end
+  else Exit;
+  Log('EQAXIS_PROGRESS ' + Stage);
+  if DeploymentProgress <> nil then
+  begin
+    DeploymentProgress.SetText(Caption, StageNumberText(Number));
+    DeploymentProgress.SetProgress(Number - 1, StageCount);
+  end;
+end;
+
+procedure DeploymentOutput(const Line: String; const Error, FirstLine: Boolean);
+begin
+  if not Error and (Pos('EQAXIS_PROGRESS ', Line) = 1) then
+    DeploymentStage(Copy(Line, Length('EQAXIS_PROGRESS ') + 1, MaxInt))
+  else
+    Log(Line);
+end;
 
 function GetFileAttributes(FileName: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -334,6 +392,7 @@ end;
 function Deployment(const Mode, Target: String): Boolean;
 var
   Arguments: String;
+  Code: Integer;
 begin
   Arguments := '-Mode ' + Mode + ' -Destination "' + Target + '" -Workspace "' +
     ExpandConstant('{tmp}\deploy-work') + '" -LogFile "' + DeploymentLog() + '"';
@@ -348,7 +407,13 @@ begin
       ' -StartMenuShortcut "' + ExpandConstant('{userprograms}\{#RegistrationName}.lnk') + '"' +
       ' -DesktopShortcut "' + ExpandConstant('{userdesktop}\{#RegistrationName}.lnk') + '"';
   end;
-  Result := RunPowershell(ExpandConstant('{tmp}\payload\Deploy.ps1'), Arguments);
+  if Mode = 'Prepare' then
+    Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\payload\Deploy.ps1') + '" ' + Arguments,
+      '', SW_HIDE, ewWaitUntilTerminated, Code, @DeploymentOutput) and (Code = 0)
+  else
+    Result := RunPowershell(ExpandConstant('{tmp}\payload\Deploy.ps1'), Arguments);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -374,29 +439,44 @@ begin
       DeploymentLog();
     Exit;
   end;
-  Bundle := ExpandConstant('{tmp}\payload');
-  Result := 'Не удалось распаковать автономный пакет Equaxis.';
-  ExtractTemporaryFile('payload.zip');
-  if not ForceDirectories(Bundle) or not Exec(ExpandConstant('{sys}\tar.exe'),
-    '-xf "' + ExpandConstant('{tmp}\payload.zip') + '" -C "' + Bundle + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    Exit;
+  DeploymentStage('unpack');
+  if DeploymentProgress <> nil then
+    DeploymentProgress.Show;
+  try
+    Bundle := ExpandConstant('{tmp}\payload');
+    Result := 'Не удалось распаковать автономный пакет Equaxis.';
+    ExtractTemporaryFile('payload.zip');
+    if not ForceDirectories(Bundle) or not Exec(ExpandConstant('{sys}\tar.exe'),
+      '-xf "' + ExpandConstant('{tmp}\payload.zip') + '" -C "' + Bundle + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      Exit;
 
-  WizardForm.PreparingLabel.Caption := 'Создаётся локальное окружение и устанавливаются компоненты Equaxis…';
-  WizardForm.PreparingLabel.Update;
-  Result := 'Не удалось развернуть Equaxis.' + #13#10 + DeploymentLog();
-  if not Deployment('Prepare', Target) then
-  begin
-    if DirExists(AddBackslash(Target) + BackupName) then
-      Deployment('Rollback', Target);
-    Exit;
+    Result := 'Не удалось развернуть Equaxis.' + #13#10 + DeploymentLog();
+    if not Deployment('Prepare', Target) then
+    begin
+      if DirExists(AddBackslash(Target) + BackupName) then
+        Deployment('Rollback', Target);
+      Exit;
+    end;
+    DeployedPath := Target;
+    Result := '';
+  finally
+    if DeploymentProgress <> nil then
+      DeploymentProgress.Hide;
   end;
-  DeployedPath := Target;
-  Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+  begin
+    Log('EQAXIS_PROGRESS registration');
+    WizardForm.StatusLabel.Caption := 'Создание ярлыков и регистрация приложения…';
+    if RegistrationProgress <> nil then
+      RegistrationProgress.Position := StageCount - 1;
+  end;
+  if (CurStep = ssPostInstall) and (RegistrationProgress <> nil) then
+    RegistrationProgress.Position := StageCount;
   if CurStep = ssDone then
   begin
     SetupSucceeded := True;

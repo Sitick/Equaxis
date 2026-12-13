@@ -252,9 +252,9 @@ def _quantity_matrix_units(value, settings, budget, overrides=None) -> MatrixDis
     default = None
     if dimension is not None:
         default = value.cell_unit(0).preferred_unit or _automatic_unit(
-            dimension, UnitKind.LINEAR, value.matrix, settings, budget.limits, budget,
+            dimension, value.homogeneous_kind, value.matrix, settings, budget.limits, budget,
         )
-    return MatrixDisplayUnits.select(dimension, len(value.matrix), default, overrides or {})
+    return MatrixDisplayUnits.select(dimension, len(value.matrix), default, overrides or {}, kind=value.homogeneous_kind)
 
 
 def _format_quantity_matrix(
@@ -289,14 +289,14 @@ def _format_quantity_matrix(
         if index in value.undefined_indices:
             presentation = NumericPresentation(None)
             text = presentation.text
-            if not metadata.dimension.is_dimensionless:
-                symbol = unit_source(unit, metadata.dimension)
-        elif metadata.dimension.is_dimensionless:
+            if not metadata.dimension.is_dimensionless or metadata.kind is UnitKind.ANGLE:
+                symbol = unit_source(unit, metadata.dimension, metadata.kind)
+        elif metadata.dimension.is_dimensionless and metadata.kind is UnitKind.LINEAR:
             presentation = _value_parts(number, metadata.significant_digits, value.settings, settings, limits)
             text = presentation.text
         else:
             quantity = QuantityValue(
-                number, metadata.dimension, preferred_unit=unit,
+                number, metadata.dimension, preferred_unit=unit, kind=metadata.kind,
                 significant_digits=metadata.significant_digits, settings=value.settings, limits=limits,
             )
             presentation, symbol = _quantity_parts(quantity, settings, limits, budget)
