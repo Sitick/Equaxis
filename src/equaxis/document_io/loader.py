@@ -1,15 +1,16 @@
 """The read-only entry points for Equaxis documents."""
 
-import json
+from dataclasses import replace
+from hashlib import sha256
 import os
 from pathlib import Path
 from stat import S_ISREG
 
 from equaxis.worksheet import Worksheet
 from equaxis.worksheet.calculation_protocol import (
-    MAX_REQUEST_BYTES, CalculationSnapshot, RequestTag, decode_snapshot, encode_snapshot,
+    MAX_REQUEST_BYTES, CalculationSnapshot, RequestTag, _read_snapshot_data, _snapshot_data,
 )
-from equaxis.worksheet.session_protocol import frame
+from equaxis.worksheet.session_protocol import frame, read_frame
 
 from ._yaml import parse_yaml
 from .errors import DocumentError, DocumentErrorCode as Code
@@ -19,6 +20,7 @@ from .schema import restore_worksheet, validate_schema
 
 
 _READ_CHUNK_BYTES = 64 * 1024
+_READ_ATTEMPTS = 3
 _BOM = "\ufeff"
 _UUID = "00000000-0000-0000-0000-000000000000"
 
@@ -55,30 +57,75 @@ def _read_file(path: Path) -> bytearray:
     return _read_regular(path)[0]
 
 
-def _read_regular(path: Path, *, fingerprint: bool = False, limit: int | None = None) -> tuple[bytearray, FileRevision | None]:
-    maximum = MAX_FILE_BYTES if limit is None else limit
-    try:
-        # Nonblocking open prevents a replaced path from blocking on a FIFO on POSIX.
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
-            info = os.fstat(stream.fileno())
-            if not S_ISREG(info.st_mode):
-                raise DocumentError(Code.READ_ERROR, "Ожидался обычный файл")
-            if info.st_size > maximum:
-                raise _file_too_large()
-            data = bytearray()
-            while len(data) <= maximum:
-                chunk = stream.read(min(_READ_CHUNK_BYTES, maximum + 1 - len(data)))
-                if not chunk:
-                    if not fingerprint:
-                        return data, None
-                    after = os.fstat(stream.fileno())
-                    if any(getattr(info, name) != getattr(after, name) for name in
-                           ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")) or len(data) != after.st_size:
-                        raise DocumentError(Code.FILE_CHANGED, "Файл изменился во время чтения")
-                    return data, FileRevision.from_data(after, data)
-                data.extend(chunk)
+def _read_once(path: Path, maximum: int, *, fingerprint: bool, digest_only: bool,
+               follow_symlinks: bool) -> tuple[bytearray, FileRevision | None, bool, bool]:
+    # Nonblocking open prevents a replaced path from blocking on a FIFO on POSIX.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if not follow_symlinks:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
+        before = os.fstat(stream.fileno())
+        if not S_ISREG(before.st_mode):
+            raise DocumentError(Code.READ_ERROR, "Ожидался обычный файл")
+        if before.st_size > maximum:
             raise _file_too_large()
+        data = bytearray()
+        digest = sha256() if digest_only else None
+        size = 0
+        while chunk := stream.read(min(_READ_CHUNK_BYTES, maximum + 1 - size)):
+            size += len(chunk)
+            if size > maximum:
+                raise _file_too_large()
+            if digest is None:
+                data.extend(chunk)
+            else:
+                digest.update(chunk)
+        after = os.fstat(stream.fileno())
+    if size != after.st_size:
+        return data, None, False, False
+    try:
+        named = path.stat(follow_symlinks=follow_symlinks)
+    except FileNotFoundError:
+        current = False
+    else:
+        if not S_ISREG(named.st_mode):
+            raise DocumentError(Code.READ_ERROR, "Ожидался обычный файл")
+        # Windows may report different ctimes for fstat() and stat().
+        current = (os.path.samestat(after, named) and size == named.st_size
+                   and after.st_mtime_ns == named.st_mtime_ns
+                   and (os.name == "nt" or after.st_ctime_ns == named.st_ctime_ns))
+    revision = FileRevision.from_stat(after)
+    stable = current and revision == FileRevision.from_stat(before)
+    if digest is not None:
+        revision = replace(revision, digest=digest.hexdigest())
+    elif fingerprint or not stable:
+        revision = replace(revision, digest=sha256(data).hexdigest())
+    return data, revision, stable, current
+
+
+def _read_regular(path: Path, *, fingerprint: bool = False, limit: int | None = None,
+                  digest_only: bool = False, follow_symlinks: bool = True) -> tuple[bytearray, FileRevision | None]:
+    """Verify a bounded read, optionally keeping just its fingerprint."""
+    maximum = MAX_FILE_BYTES if limit is None else limit
+    previous = None
+    try:
+        for attempt in range(_READ_ATTEMPTS):
+            try:
+                data, revision, stable, current = _read_once(
+                    path, maximum, fingerprint=fingerprint or attempt > 0,
+                    digest_only=digest_only, follow_symlinks=follow_symlinks,
+                )
+            except FileNotFoundError:
+                if attempt == 0:
+                    raise
+                previous = None
+                continue
+            # A quiet read after a race still needs matching bytes from another read.
+            if (attempt == 0 and stable) or (current and revision is not None and revision.same_content(previous)):
+                return data, revision if fingerprint or digest_only else None
+            previous = revision
+            del data
+        raise DocumentError(Code.FILE_CHANGED, "Файл изменился во время чтения")
     except FileNotFoundError as error:
         raise DocumentError(Code.FILE_NOT_FOUND, str(error)) from error
     except PermissionError as error:
@@ -95,14 +142,15 @@ def _check_worker_request(document: Worksheet) -> None:
     # room for the largest valid request counters and the longer full flag.
     tag = RequestTag(_UUID, 2**63 - 1, 2**63 - 1)
     try:
-        encoded = encode_snapshot(CalculationSnapshot(tag, document))
-        payload = json.loads(encoded)
+        payload = _snapshot_data(CalculationSnapshot(tag, document))
         payload["full"] = False
-        if len(frame(_UUID, "request", payload)) > MAX_REQUEST_BYTES:
+        encoded = frame(_UUID, "request", payload)
+        if len(encoded) > MAX_REQUEST_BYTES:
             raise ValueError("Превышен размер запроса сессии")
-        del payload
         # The receiver has its own bounds on the serialized editor tree.
-        decode_snapshot(encoded)
+        decoded = read_frame(encoded, MAX_REQUEST_BYTES)["payload"]
+        decoded.pop("full")
+        _read_snapshot_data(decoded)
     except (ValueError, RecursionError) as error:
         raise DocumentError(Code.WORKER_REQUEST, str(error), path="$.regions") from error
 
@@ -137,23 +185,23 @@ def load_file_versioned(path: str | Path) -> tuple[Worksheet, FileRevision]:
     return load_bytes(data), revision
 
 
-def file_revision(path: str | Path) -> FileRevision | None:
+def file_revision(path: str | Path, *, follow_symlinks: bool = True) -> FileRevision | None:
     """Return None for absence and metadata alone for oversized external files."""
     path = Path(path)
     try:
-        return _read_regular(path, fingerprint=True)[1]
+        return _read_regular(path, digest_only=True, follow_symlinks=follow_symlinks)[1]
     except DocumentError as error:
         if error.code == Code.FILE_NOT_FOUND:
             return None
         if error.code == Code.FILE_TOO_LARGE:
             try:
-                info = path.stat()
+                info = path.stat(follow_symlinks=follow_symlinks)
             except FileNotFoundError:
                 return None
             except OSError as stat_error:
                 raise DocumentError(Code.READ_ERROR, str(stat_error)) from stat_error
             if S_ISREG(info.st_mode) and info.st_size > MAX_FILE_BYTES:
-                return FileRevision.oversized(info)
+                return FileRevision.from_stat(info)
         raise
 
 

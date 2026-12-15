@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from itertools import zip_longest
 from typing import Literal
 
@@ -11,6 +12,7 @@ from PySide6.QtGui import QFont, QFontMetricsF, QPaintDevice, QPainterPath, QTex
 
 from equaxis.engine import Diagnostic, EngineError, IsolatedResult
 from equaxis.engine.ast import DERIVATIVE_ARITY, AttachUnit, Binary, Comparison, DerivativeNotation, Factorial, IndexExpression, MatrixLiteral, Statement, Unary, RangeExpression
+from equaxis.engine.isolated import PresentationKind
 from equaxis.engine.limits import DEFAULT_LIMITS
 from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.presentation import NumberPart, NumericPresentation, UnitPresentation
@@ -99,6 +101,8 @@ class _Style:
     unit_product_gap = 0.10
     fraction_scale = 0.88
     exponent_scale = 0.72
+    binary_gap = 0.16
+    sign_gap = 0.035
 
     font: QFont
     metrics: QFontMetricsF
@@ -111,6 +115,10 @@ class _Style:
         object.__setattr__(self, "em", em)
         object.__setattr__(self, "axis_offset", self.metrics.xHeight() / 2)
         object.__setattr__(self, "stroke", max(0.75, em * 0.047))
+
+    @cached_property
+    def minus(self) -> LayoutBox:
+        return _text(_OPERATOR_TEXT["-"], self)
 
 
 _OPERATOR_TEXT = {"-": "−", "*": "·", "!=": "≠", "<=": "≤", ">=": "≥"}
@@ -190,29 +198,21 @@ def _layout_result_value(result: IsolatedResult, layout, style, orientation: Vec
                 unit = UnitPresentation.from_syntax(parse_unit_syntax(sample.unit.source))
                 sample = sample.operand
             assert isinstance(sample, MatrixLiteral)
-            cells = tuple(layout.build(from_ast(cell), style, ()) for cell in sample.elements)
+            cells = tuple(layout.build(from_ast(cell), style, None) for cell in sample.elements)
             return _result_matrix(sample.rows, sample.cols, cells, unit, layout, style, orientation, preview)
         series_unit = expression.unit if isinstance(expression, AttachUnit) and result.symbolic.remainder is not None else None
         if series_unit is not None:
             expression = expression.operand
-        polynomial = layout.build(from_ast(expression), style, ())
+        polynomial = layout.build(from_ast(expression), style, None)
         if (remainder := result.symbolic.remainder) is None:
             return polynomial
-        argument = layout.build(from_ast(remainder.expression), style, ())
+        argument = layout.build(from_ast(remainder.expression), style, None)
         order = _call(_text("O", layout.upright(style)), (argument,), style)
         body = order if result.text == "0" else _row((polynomial, _text("+", style), order), style, gap=0.16)
         if series_unit is not None:
             unit = UnitPresentation.from_syntax(parse_unit_syntax(series_unit.source))
             body = _with_unit(_delimit(body, style), layout.result_unit(unit, style), style)
         return body
-    script = layout.smaller(style, 0.88)
-
-    def cell(text: str, fraction: tuple[str, str] | None) -> LayoutBox:
-        if fraction is not None:
-            numerator, denominator = fraction
-            return _fraction(_text(numerator, script), _text(denominator, script), style)
-        return _text(text, style)
-
     if result.quantity is not None:
         return layout.quantity(result.quantity.number, result.quantity.unit, style)
     quantity_matrix = preview.quantity_sample if preview is not None else result.quantity_matrix
@@ -221,10 +221,10 @@ def _layout_result_value(result: IsolatedResult, layout, style, orientation: Vec
         return _result_matrix(matrix.rows, matrix.cols, cells, matrix.common_unit, layout, style, orientation, preview)
     matrix = preview.matrix_sample if preview is not None else result.matrix
     if matrix is not None:
-        cells = tuple(cell(item.text, item.fraction) for item in matrix.cells)
+        cells = tuple(layout.formatted_number(item.text, item.kind, style) for item in matrix.cells)
         return _result_matrix(matrix.rows, matrix.cols, cells, None, layout, style, orientation, preview)
     assert result.text is not None
-    return cell(result.text, result.fraction)
+    return layout.formatted_number(result.text, result.kind, style)
 
 
 def _result_matrix(
@@ -327,20 +327,44 @@ class _Layout:
             value = _delimit(value, style)
         return _with_unit(value, self.result_unit(unit, style), style)
 
+    def formatted_number(self, text: str, kind: PresentationKind | None, style: _Style) -> LayoutBox:
+        # Dimensionless results carry the formatter's text in the worker reply.
+        if kind == PresentationKind.COMPLEX and text.endswith("i"):
+            real = None
+            imaginary = text[:-1]
+            for separator, sign in ((" - ", "-"), (" + ", "")):
+                if separator in imaginary:
+                    real_text, imaginary = imaginary.split(separator, 1)
+                    real = _number_part(real_text)
+                    imaginary = sign + imaginary
+                    break
+            compact = not imaginary.endswith("*")
+            implicit = imaginary in ("", "-")
+            part = _number_part(imaginary + "1" if implicit else imaginary.removesuffix("*"))
+            return self.number(NumericPresentation(real, part, compact, implicit), style)
+        if kind == PresentationKind.FRACTION or (
+            kind in (PresentationKind.REAL, PresentationKind.COMPLEX) and "e" in text
+        ):
+            return self.number(NumericPresentation(_number_part(text)), style)
+        return _numeral(text, style)
+
     def number(self, number: NumericPresentation, style: _Style) -> LayoutBox:
         if number.undefined:
             return _text("undefined", self.upright(style))
 
         def part(value: NumberPart) -> LayoutBox:
-            coefficient = value.coefficient.replace("-", "−")
             if value.denominator is not None:
                 script = self.smaller(style, style.fraction_scale)
-                return _fraction(_text(coefficient, script), _text(value.denominator, script), style)
+                numerator = value.coefficient.removeprefix("-")
+                box = _fraction(_text(numerator, script), _text(value.denominator, script), style)
+                return _prefix("-", box, style) if numerator != value.coefficient else box
+            box = _numeral(value.coefficient, style)
             if value.exponent is not None:
-                exponent = value.exponent.removeprefix("+").replace("-", "−")
-                power = _power(_text("10", style), _text(exponent, self.smaller(style, style.exponent_scale)), style)
-                return _row((_text(coefficient, style), _text("×", style), power), style, gap=style.unit_product_gap)
-            return _text(coefficient, style)
+                script = self.smaller(style, style.exponent_scale)
+                exponent = _numeral(value.exponent.removeprefix("+"), script)
+                power = _power(_text("10", style), exponent, style)
+                box = _row((box, _text("×", style), power), style, gap=style.unit_product_gap)
+            return box
 
         real = part(number.real) if number.real is not None else None
         if number.imaginary is None:
@@ -351,16 +375,16 @@ class _Layout:
         if negative:
             imaginary = replace(imaginary, coefficient=imaginary.coefficient[1:])
         items = []
-        if real is not None:
-            items.extend((real, _operator("-" if negative else "+", style)))
-        elif negative:
-            items.append(_operator("-", style))
         if not number.implicit_coefficient:
             items.append(part(imaginary))
             if not number.compact:
                 items.append(_operator("*", style))
         items.append(_text("i", style))
-        return _row(tuple(items), style, gap=style.unit_product_gap)
+        imaginary_box = _row(tuple(items), style, gap=style.unit_product_gap)
+        if real is not None:
+            return _row((real, _operator("-" if negative else "+", style), imaginary_box),
+                        style, gap=style.binary_gap)
+        return _prefix("-", imaginary_box, style) if negative else imaginary_box
 
     def build(self, node: Editable, style: _Style, address: Address | None) -> LayoutBox:
         if isinstance(node, Placeholder):
@@ -382,6 +406,8 @@ class _Layout:
             case Kind.NUMBER | Kind.NAME:
                 if not token:
                     return _placeholder(style)
+                if node.kind == Kind.NUMBER and address is None:
+                    return self.formatted_number(token, PresentationKind.REAL, style)
                 if node.kind == Kind.NAME and '_' in token:
                     return self._indexed_name(token, style, node.draft)
                 return self._editable_text(token, style)
@@ -458,10 +484,12 @@ class _Layout:
                 return _power(base, exponent, style)
             case Kind.BINARY | Kind.COMPARISON:
                 return _row((_inline(node, 0, child(0), style), _operator(token, style),
-                             _inline(node, 1, child(1), style)), style, gap=0.16)
+                             _inline(node, 1, child(1), style)), style, gap=style.binary_gap)
             case Kind.UNARY:
-                return _row((_operator(token, style), _inline(node, 0, child(0), style)),
-                            style, gap=0.16 if token == "not" else 0.035)
+                operand = node.children[0]
+                if address is None and token == "-" and isinstance(operand, EditNode) and operand.kind == Kind.NUMBER:
+                    return self.formatted_number("-" + operand.token, PresentationKind.REAL, style)
+                return _prefix(token, _inline(node, 0, child(0), style), style)
             case Kind.FACTORIAL:
                 return _row((_inline(node, 0, child(0), style), _text("!", style)), style)
             case Kind.SQRT:
@@ -851,7 +879,26 @@ def _text(text: str, style: _Style) -> LayoutBox:
 
 
 def _operator(operator: str, style: _Style) -> LayoutBox:
+    if operator == "-":
+        return style.minus
     return _text(_OPERATOR_TEXT.get(operator, operator), style)
+
+
+def _numeral(text: str, style: _Style) -> LayoutBox:
+    if text.startswith("-"):
+        text = _OPERATOR_TEXT["-"] + text[1:]
+    return _text(text, style)
+
+
+def _number_part(text: str) -> NumberPart:
+    coefficient, _, denominator = text.partition("/")
+    coefficient, _, exponent = coefficient.partition("e")
+    return NumberPart(coefficient, denominator or None, exponent or None)
+
+
+def _prefix(operator: str, operand: LayoutBox, style: _Style) -> LayoutBox:
+    gap = style.binary_gap if operator == "not" else style.sign_gap
+    return _row((_operator(operator, style), operand), style, gap=gap)
 
 
 def _row(

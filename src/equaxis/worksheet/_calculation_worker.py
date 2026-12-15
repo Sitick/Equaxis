@@ -1,4 +1,4 @@
-"""Private persistent JSON worker: one full pass, then cached formatting only."""
+"""Private JSON worker for full passes, suffix recalculation and cached formatting."""
 
 from dataclasses import replace
 import sys
@@ -10,6 +10,7 @@ from .calculation import ResultPhase
 from .calculation import evaluate_document, format_region
 from .calculation_protocol import (
     MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, decode_snapshot, decode_format, encode_reply,
+    _message_tag, _read_snapshot_data, _read_format_data, _reply_data, _tag,
 )
 
 PLOT_CHUNK_BYTES = 192 * 1024
@@ -51,15 +52,12 @@ def _chunks(records, limit, basis=None):
 
 def session_main():
     """A session owns one bounded cache; complete frames delimit atomic revisions."""
-    import json
     from uuid import uuid4
     from .calculation_cache import DocumentEvaluation
-    from .calculation_protocol import read_message
-    from .session_protocol import CHUNK_REGIONS, frame, read_frame, payload_bytes
+    from .session_protocol import CHUNK_REGIONS, frame, read_frame
     session_id = str(uuid4())
     cache = DocumentEvaluation()
     tag = None
-    snapshot = None
     calculation_request = None
     published_without_points = False
     published_tag = None
@@ -77,15 +75,15 @@ def session_main():
             return
         if envelope['kind'] == 'reset':
             cache.reset()
-            tag = calculation_request = snapshot = None
+            tag = calculation_request = None
             published_without_points = False
             published_tag = None
             send('ack')
             continue
         if envelope['kind'] != 'request':
             raise ValueError('Expected session request')
-        payload = payload_bytes(envelope['payload'])
-        data = read_message(payload, MAX_REQUEST_BYTES)
+        data = envelope['payload']
+        _message_tag(data)
         operation = data['operation']
         reused = 0
         basis = None
@@ -95,27 +93,26 @@ def session_main():
                 full = data.pop('full', True)
                 if type(full) is not bool:
                     raise ValueError('Invalid full-pass flag')
-                snapshot = decode_snapshot(payload_bytes(data))
+                snapshot = _read_snapshot_data(data)
                 if tag is not None and tag.document_id != snapshot.tag.document_id:
                     cache.reset()
                 tag = snapshot.tag
                 previous = cache.results
                 result = cache.calculate(snapshot.document, full=full, limits=snapshot.limits, pass_limits=snapshot.pass_limits)
-                if not full and result.completed and not published_without_points:
-                    if published_tag is not None and published_tag.document_id == tag.document_id:
-                        basis = ReplyBasis.from_results(published_tag, previous)
-                        if not basis.matches(tag):
-                            basis = None
-                    for old, current in zip(previous[:cache.statistics.get('prefix', 0)], result.regions):
-                        if old != current:
-                            break
-                        reused += 1
+                if result.completed and not published_without_points and published_tag is not None and previous:
+                    candidate = ReplyBasis.from_results(published_tag, previous)
+                    if candidate.matches(tag):
+                        basis = candidate
+                        for old, current in zip(previous, result.regions):
+                            if old.region_id != current.region_id or not basis.previous_record(current):
+                                break
+                            reused += 1
                 calculation_request = tag.request_id if result.completed and cache.document is not None else None
                 reply = CalculationReply(tag, result.regions, result.completed, result.diagnostic,
                     operations=result.operations, elapsed_seconds=result.elapsed_seconds,
                     executed_operations=result.executed_operations)
             elif operation == 'format':
-                request, original, preferences = decode_format(payload)
+                request, original, preferences = _read_format_data(data)
                 if tag is None or (request.document_id, request.revision, original) != (tag.document_id, tag.revision, calculation_request):
                     raise ValueError('Unknown cached calculation')
                 reply = CalculationReply(request, cache.reformat(preferences), operation='format')
@@ -124,7 +121,6 @@ def session_main():
             else:
                 raise ValueError('Unknown calculation operation')
         except (ValueError, ArithmeticError, RecursionError, EngineError) as error:
-            from .calculation_protocol import _tag
             cache.clear()
             calculation_request = None
             reply = CalculationReply(_tag(data), completed=False,
@@ -133,12 +129,12 @@ def session_main():
             total, frames = 0, []
             for records in _chunks(reply.regions[reused:], CHUNK_REGIONS, basis):
                 chunk = replace(reply, regions=records)
-                encoded = frame(session_id, 'chunk', json.loads(encode_reply(chunk, basis=basis)))
+                encoded = frame(session_id, 'chunk', _reply_data(chunk, basis=basis))
                 total += len(encoded)
                 if total > MAX_REPLY_BYTES:
                     raise ValueError("Session reply exceeds limit")
                 frames.append(encoded)
-            complete = json.loads(encode_reply(replace(reply, regions=())))
+            complete = _reply_data(replace(reply, regions=()))
             complete.update(region_count=len(reply.regions), prefix_count=reused, cache_statistics=cache.statistics)
             frames.append(frame(session_id, 'complete', complete))
             if total + len(frames[-1]) > MAX_REPLY_BYTES:
@@ -161,8 +157,9 @@ def session_main():
             sys.stdout.buffer.write(encoded)
             sys.stdout.buffer.flush()
         # Only the bounded cache owns a finished pass while the worker waits on stdin.
-        del frames, encoded, reply
-        previous = result = basis = None
+        del frames, encoded, reply, data, envelope, line
+        previous = result = snapshot = None
+        basis = candidate = old = current = None
 
 
 def main():

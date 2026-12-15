@@ -43,10 +43,12 @@ class WorksheetEditor(EditorWidget):
     def place_at(self, point: QPointF, zoom: float) -> None:
         validate_zoom(zoom)
         origin = QPointF(floor(point.x()), floor(point.y()))
-        self._anchor_fraction = point - origin
-        self._zoom = zoom
+        fraction = point - origin
+        size_changed = fraction != self._anchor_fraction or zoom != self._zoom
+        self._anchor_fraction, self._zoom = fraction, zoom
         self.move(int(origin.x()) - self._margin, int(origin.y()) - self._margin)
-        self._update_size()
+        if size_changed:
+            self._update_size()
 
     def sizeHint(self) -> QSize:
         box = self.box

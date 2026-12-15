@@ -28,6 +28,7 @@ _SQUARED = frozenset({"variance", "sample_variance"})
 _DIMENSIONLESS_ONLY = frozenset({
     "exp", "ln", "log", "log10", "log2", "sin", "cos", "tan", "cot", "asin", "acos", "atan", "atan2", "acot",
     "sinh", "cosh", "tanh", "coth", "asinh", "acosh", "atanh", "acoth", "factorial", "binomial",
+    "erf", "erfc", "erfi",
 })
 _ROOTS = frozenset({"sqrt", "root"})
 _TRIGONOMETRIC = frozenset({"sin", "cos", "tan", "cot"})

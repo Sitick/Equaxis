@@ -214,6 +214,8 @@ def _expression(number: sp.Expr, budget: EvaluationBudget, coordinates=()) -> Ex
         if item.func is sp.log and len(item.args) == 2:
             if (name := _LOG_BASES.get(item.args[1])) is not None:
                 return _call(name, convert(item.args[0], depth + 1))
+        if item.func is sp.exp:
+            return Binary("^", convert(sp.E, depth + 1), convert(item.args[0], depth + 1))
         if (name := SYMBOLIC_RESULT_FUNCTIONS.get(type(item))) is not None:
             return _call(name, *(convert(arg, depth + 1) for arg in item.args))
         raise _unsupported()

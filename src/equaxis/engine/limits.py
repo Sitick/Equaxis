@@ -326,6 +326,11 @@ class EvaluationBudget:
     def available(self) -> int:
         return self.remaining
 
+    @property
+    def can_replay_operand(self) -> bool:
+        """Whether the debits of a successful operand can be replayed as one."""
+        return True
+
     def require(self, span: Span | None, cost: int) -> None:
         if cost > self.remaining:
             fail_limit("operation_limit_exceeded", "Исчерпан бюджет операций", span)

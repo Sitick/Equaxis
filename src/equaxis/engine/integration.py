@@ -15,9 +15,11 @@ from .symbolic_transformations import check_symbolic_size
 
 
 _CONSTANTS = frozenset(item.number for item in BUILTIN_CONSTANTS.values() if item.unit is None)
+_ERROR_FUNCTIONS = {sp.erf: "erf", sp.erfc: "erfc", sp.erfi: "erfi"}
 _QUADRATURE_FUNCTIONS = {
     sp.sin: "sin", sp.cos: "cos", sp.sinh: "sinh", sp.cosh: "cosh",
     sp.exp: "exp", sp.log: "ln", sp.atan: "atan", sp.Abs: "fabs",
+    **_ERROR_FUNCTIONS,
 }
 _GUARD_DIGITS = 15
 _MAX_QUADRATURE_DEGREE = 8
@@ -73,6 +75,13 @@ def antiderivative(expression: sp.Expr, variable: sp.Symbol, budget: EvaluationB
 def _domain(expression: sp.Expr, variable: sp.Symbol, interval: sp.Set,
             budget: EvaluationBudget, span: Span | None) -> sp.Set:
     budget.consume(span, check_symbolic_size(expression, budget.limits, span))
+    if expression.has(*_ERROR_FUNCTIONS):
+        # SymPy's domain checker does not know these entire functions. Check
+        # their arguments, leaving domain-sensitive operations to SymPy.
+        if expression.func in _ERROR_FUNCTIONS:
+            return _domain(expression.args[0], variable, interval, budget, span)
+        if expression.func in (sp.Add, sp.Mul):
+            return sp.Intersection(*(_domain(arg, variable, interval, budget, span) for arg in expression.args))
     guards = []
     for power in expression.atoms(sp.Pow):
         if power.exp.is_Integer:

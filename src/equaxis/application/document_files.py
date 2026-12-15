@@ -4,20 +4,20 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QTimer, Qt
-from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrinterInfo
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from equaxis.document_io import DocumentError, DocumentErrorCode as Code, load_file
 from equaxis.document_io.loader import file_revision, load_file_versioned
 from equaxis.document_io.writer import save_file_versioned
 from equaxis.worksheet.calculation import ResultPhase
-from equaxis.worksheet.pdf_export import pdf_destination_revision, write_pdf
-from equaxis.worksheet.printing import PrintDocument, PrintPage
-from equaxis.worksheet.system_printing import prepare_printer, print_pages, printer_warnings
 from .document_recovery import DocumentRecovery
-from .print_preview import PrintPreviewDialog
+
+if TYPE_CHECKING:
+    from PySide6.QtPrintSupport import QPrinter
+    from equaxis.worksheet.printing import PrintDocument, PrintPage
 
 
 _FILTER = "Документы Equaxis (*.eqx);;Все файлы (*)"
@@ -41,7 +41,7 @@ def _absolute(path: str | Path) -> Path:
     return Path(os.path.abspath(path))
 
 
-def _print_warnings(document: PrintDocument) -> str:
+def _print_warnings(document: "PrintDocument") -> str:
     lines = []
     if document.calculation_diagnostic is not None:
         lines.append(document.calculation_diagnostic.message)
@@ -68,7 +68,6 @@ def _print_warnings(document: PrintDocument) -> str:
 class DocumentFiles(QObject):
     def __init__(self, window):
         super().__init__(window)
-        self.window = window
         self.path: Path | None = None
         self.revision = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="equaxis-file")
@@ -79,6 +78,10 @@ class DocumentFiles(QObject):
         self._allow_close = False
         self._deferred_close = False
         self.recovery = DocumentRecovery(self)
+
+    @property
+    def window(self):
+        return self.parent()
 
     @property
     def busy(self) -> bool:
@@ -256,7 +259,7 @@ class DocumentFiles(QObject):
         return (self.window.document, controller, controller.revision, controller.cache_request,
                 controller.active, controller.phase, controller.last_reply)
 
-    def _prepare_print(self) -> PrintDocument:
+    def _prepare_print(self) -> "PrintDocument":
         document = self.window.view.print_snapshot(self.window.document)
         return self.window.calculation.prepare_print_document(document, annotate_issues=True)
 
@@ -265,6 +268,8 @@ class DocumentFiles(QObject):
             return
         state = self._print_state()
         try:
+            from .print_preview import PrintPreviewDialog
+
             dialog = PrintPreviewDialog(self._prepare_print(), self.window)
         except Exception as error:
             self._show_error("Не удалось открыть предварительный просмотр", error)
@@ -318,7 +323,7 @@ class DocumentFiles(QObject):
             return
         self._export_print(document, state)
 
-    def _confirm_output(self, document: PrintDocument, *, pdf: bool, **modal) -> bool:
+    def _confirm_output(self, document: "PrintDocument", *, pdf: bool, **modal) -> bool:
         title, action = ("Экспорт в PDF", "экспорт") if pdf else ("Печать", "печать")
         if document.requires_calculation:
             message = ("Дождитесь завершения вычислений или выполните пересчёт листа (F9), "
@@ -338,12 +343,14 @@ class DocumentFiles(QObject):
             title, f"{warning}\n\nПродолжить {action}?", "Продолжить", **modal,
         ) == "accept"
 
-    def _export_print(self, document: PrintDocument, state: tuple, *, page_numbers: tuple[int, ...] | None = None,
+    def _export_print(self, document: "PrintDocument", state: tuple, *, page_numbers: tuple[int, ...] | None = None,
                       parent=None) -> Path | None:
         modal = {"parent": parent} if parent is not None else {}
         try:
             if not self._confirm_output(document, pdf=True, **modal):
                 return
+            from equaxis.worksheet.pdf_export import pdf_destination_revision, write_pdf
+
             suggested = str(self.path.with_suffix(".pdf")) if self.path else "Без названия.pdf"
             selected = self._save_dialog("Экспорт в PDF", suggested, _PDF_FILTER, **modal)
             if not selected:
@@ -379,8 +386,10 @@ class DocumentFiles(QObject):
             return
         self._send_print_job(document, state)
 
-    def _choose_print_pages(self, printer: QPrinter, document: PrintDocument,
-                            page_numbers: tuple[int, ...] | None, parent) -> tuple[PrintPage, ...] | None:
+    def _choose_print_pages(self, printer: "QPrinter", document: "PrintDocument",
+                            page_numbers: tuple[int, ...] | None, parent) -> "tuple[PrintPage, ...] | None":
+        from PySide6.QtPrintSupport import QPrintDialog
+
         pages = document.select_pages(page_numbers)
         select_range = page_numbers is None and len(pages) > 1
         dialog = QPrintDialog(printer, parent or self.window)
@@ -408,12 +417,15 @@ class DocumentFiles(QObject):
         finally:
             dialog.deleteLater()
 
-    def _send_print_job(self, document: PrintDocument, state: tuple, *,
+    def _send_print_job(self, document: "PrintDocument", state: tuple, *,
                         page_numbers: tuple[int, ...] | None = None, parent=None) -> str | None:
         modal = {"parent": parent} if parent is not None else {}
         try:
             if not self._confirm_output(document, pdf=False, **modal):
                 return None
+            from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
+            from equaxis.worksheet.system_printing import prepare_printer, print_pages, printer_warnings
+
             names = QPrinterInfo.availablePrinterNames()
             if not names:
                 raise OSError("В системе нет доступных принтеров.")
@@ -468,15 +480,15 @@ class DocumentFiles(QObject):
                 self.save(as_new=True, after=after)
             if choice != "accept":
                 return
-        self._save_to(path, revision, after)
+        self._save_to(path, revision, after, overwrite_unverified=revision is not None and revision.digest is None)
 
-    def _save_to(self, path, expected, after) -> None:
+    def _save_to(self, path, expected, after, *, overwrite_unverified: bool = False) -> None:
         self.window._cancel_gesture()
         self.window.finish_editing()
         session = self.window.session
         point = session.save_point()
         document = self.window.document
-        self._start(partial(save_file_versioned, document, path, expected),
+        self._start(partial(save_file_versioned, document, path, expected, overwrite_unverified=overwrite_unverified),
                     partial(self._saved, path, session, point, document.regions, after), "Сохранение документа…")
 
     def _saved(self, path, session, point, regions, after, revision, error) -> None:
@@ -502,12 +514,16 @@ class DocumentFiles(QObject):
         if error is not None:
             self._show_error("Не удалось проверить изменившийся документ", error)
             return
-        message = ("Файл был удалён или перемещён." if revision is None else
-                   "Содержимое или атрибуты файла изменились после открытия или сохранения.")
+        if revision is None:
+            message = "Файл был удалён или перемещён."
+        elif revision.digest is None:
+            message = "Не удалось проверить содержимое файла."
+        else:
+            message = "Содержимое файла изменилось после открытия или сохранения."
         choice = self._ask("Внешнее изменение файла", f"{message}\n{path}",
                            "Перезаписать", "Сохранить как")
         if choice == "accept":
-            self._save_to(path, revision, after)
+            self._save_to(path, revision, after, overwrite_unverified=revision is not None and revision.digest is None)
         elif choice == "alternate":
             self.save(as_new=True, after=after)
 

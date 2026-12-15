@@ -23,6 +23,8 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 SOURCE_DATE_EPOCH = "1704067200"
 PAYLOAD_DIRECTORIES = (".venv", "python", "licenses", "examples")
+# The locked runtime wheels also produce bytecode during deployment.
+BYTECODE_ALLOWANCE = 40 * 1024**2
 
 
 def allocated(size):
@@ -42,7 +44,7 @@ def deployment_space(bundle, runtime):
     # Reserve room for directories, generated entry points and the deployment inventory.
     overhead = 16 * 1024**2
     return {
-        "installed_bytes": runtime_bytes + sum(wheels) + assets + overhead,
+        "installed_bytes": runtime_bytes + sum(wheels) + assets + overhead + BYTECODE_ALLOWANCE,
         "temporary_bytes": runtime_bytes + max(wheels) + overhead,
     }
 
@@ -345,6 +347,13 @@ def record_installed_files(target, launcher):
             record.write(f"D|{path.relative_to(target)}\n")
 
 
+def compile_installed_modules(python, site):
+    # Both the launcher and the calculation worker can read .pyc under -B.
+    # Timestamp validation avoids reading the source again to hash it on import.
+    run(python, "-m", "compileall", "-q", "--invalidation-mode", "timestamp",
+        "-x", r"[/\\](pip|tests)[/\\]", long_path(site))
+
+
 def deploy(target):
     manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
     if platform.python_version() != manifest["runtime_version"]:
@@ -389,6 +398,7 @@ runpy.run_module("pip", run_name="__main__", alter_sys=True)
         pip(python, "install", *options, "-r", dependency_lock)
     print("EQAXIS_PROGRESS application", flush=True)
     pip(python, "install", *options, "-r", locked_files)
+    compile_installed_modules(python, site)
     print("EQAXIS_PROGRESS verify", flush=True)
     pip(python, "check")
     verify_installation(venv, manifest["distributions"])

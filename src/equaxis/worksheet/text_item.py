@@ -35,12 +35,16 @@ class TextItem(QGraphicsItem):
     def boundingRect(self):
         return QRectF(self._bounds)
 
-    def adopt_document(self,region,document):
-        self.prepareGeometryChange()
+    def adopt_document(self, region, document) -> bool:
+        bounds = QRectF(0, 0, document.textWidth() / DISPLAY_UNITS_PER_MM,
+                        max(20, document.size().height()) / DISPLAY_UNITS_PER_MM)
+        geometry_changed = self._bounds != bounds
+        if geometry_changed:
+            self.prepareGeometryChange()
+            self._bounds = bounds
         self.region = region
         self.doc = document
-        self._bounds = QRectF(0,0,document.textWidth()/DISPLAY_UNITS_PER_MM,max(20,document.size().height())/DISPLAY_UNITS_PER_MM)
-        self.update()
+        return geometry_changed
 
     def result_rect(self):
         return QRectF()

@@ -49,19 +49,17 @@ def nearest_sample(curves, target: QPointF, ranges, pixel_size: QSizeF,
             sample = (x[index], y[index]) if physical is None else physical[index]
             return PlotSample(curve_id, *map(float, sample))
         if radius is not None:
-            nearby = (x >= x_min) & (x <= x_max) & (y >= y_min) & (y <= y_max)
-            x, y = x[nearby], y[nearby]
-            if physical is not None:
-                physical = physical[nearby]
-            if not len(x):
+            nearby = np.flatnonzero((x >= x_min) & (x <= x_max) & (y >= y_min) & (y <= y_max))
+            if not len(nearby):
                 continue
+            x, y = x[nearby], y[nearby]
         with np.errstate(over="ignore"):
             # Divide before multiplying so the scale itself cannot overflow on very small spans.
             distance = np.hypot((x - target_x) / x_span * width, (y - target_y) / y_span * height)
         index = distance.argmin()
         if distance[index] < best_distance:
             best_distance = distance[index]
-            sample = (x[index], y[index]) if physical is None else physical[index]
+            sample = (x[index], y[index]) if physical is None else physical[index if radius is None else nearby[index]]
             best = PlotSample(curve_id, *map(float, sample))
     return best
 

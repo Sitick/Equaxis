@@ -1,9 +1,12 @@
 """Calculate a plot series without mutating its worksheet environment."""
 
+from array import array
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from itertools import repeat
 from math import isfinite
 from struct import Struct
+from sys import byteorder, getsizeof
 from time import perf_counter
 from weakref import ref
 
@@ -159,10 +162,14 @@ def _checked_points(data, validity=None):
             continue
         low_x, high_x = min(low_x, x), max(high_x, x)
         low_y, high_y = min(low_y, y), max(high_y, y)
-    for axis, low, high in (("X", low_x, high_x), ("Y", low_y, high_y)):
-        if 0 < high - low < MIN_RENDER_SPAN:
-            raise _failure("plot_nonfinite", f"{axis}: слишком малый диапазон для отрисовки")
+    _check_span("X", low_x, high_x)
+    _check_span("Y", low_y, high_y)
     return PlotPoints(bytes(data), None if validity is None else bytes(validity))
+
+
+def _check_span(axis, low, high):
+    if 0 < high - low < MIN_RENDER_SPAN:
+        raise _failure("plot_nonfinite", f"{axis}: слишком малый диапазон для отрисовки")
 
 
 def _vector_points(series, context, settings, budget, parse, *, remaining_points, cache):
@@ -190,20 +197,48 @@ def _vector_points(series, context, settings, budget, parse, *, remaining_points
     return cache.prepare(x, y, budget)
 
 
-def _prepare_coordinates(x, y, budget, scales=(1, 1)):
+def _prepare_coordinates(x, y, budget, scales, axes):
     count = len(x.matrix)
+    x_coordinates, y_coordinates = axes
+    shared = x is y and scales[0] == scales[1]
+    convert_x = x_coordinates is None
+    convert_y = y_coordinates is None and not shared
+    if convert_x:
+        x_coordinates = array('d')
+    if convert_y:
+        y_coordinates = array('d')
+    if convert_x or convert_y:
+        x_cells = x.matrix.args[2] if convert_x else repeat(None, count)
+        y_cells = y.matrix.args[2] if convert_y else repeat(None, count)
+        # Keep the first error in sample order, with X taking priority at the same sample.
+        for index, (x_value, y_value) in enumerate(zip(x_cells, y_cells, strict=True)):
+            if index % 256 == 0:
+                budget.consume(None, 0)
+            if convert_x:
+                x_coordinates.append(0.0 if index in x.undefined_indices else _scaled_coordinate(x_value, scales[0], "X", budget))
+            if convert_y:
+                y_coordinates.append(0.0 if index in y.undefined_indices else _scaled_coordinate(y_value, scales[1], "Y", budget))
+    return x_coordinates, x_coordinates if shared else y_coordinates
+
+
+def _pack_coordinates(x_coordinates, y_coordinates, x_holes, y_holes):
+    count = len(x_coordinates)
+    if not (x_holes or y_holes):
+        _check_span("X", min(x_coordinates), max(x_coordinates))
+        _check_span("Y", min(y_coordinates), max(y_coordinates))
+        pairs = array('d', [0.0]) * (count * 2)
+        pairs[::2], pairs[1::2] = x_coordinates, y_coordinates
+        if byteorder != 'little':
+            pairs.byteswap()
+        return PlotPoints(pairs.tobytes())
+
     data = bytearray(count * POINT.size)
-    validity = bytearray(count) if x.undefined_indices or y.undefined_indices else None
-    for index, (x_value, y_value) in enumerate(zip(x.matrix, y.matrix, strict=True)):
-        if index % 256 == 0:
-            budget.consume(None, 0)
-        x_coord = None if index in x.undefined_indices else _scaled_coordinate(x_value, scales[0], "X", budget)
-        y_coord = None if index in y.undefined_indices else _scaled_coordinate(y_value, scales[1], "Y", budget)
-        if x_coord is not None and y_coord is not None:
+    validity = bytearray(count)
+    for index, (x_coord, y_coord) in enumerate(zip(x_coordinates, y_coordinates, strict=True)):
+        if index not in x_holes and index not in y_holes:
             POINT.pack_into(data, index * POINT.size, x_coord, y_coord)
-            if validity is not None:
-                validity[index] = 1
-    if validity is not None and not any(validity):
+            validity[index] = 1
+    if not any(validity):
         raise _failure("plot_no_valid_samples", f"Нет пригодных точек из {count}")
     return _checked_points(data, validity)
 
@@ -216,7 +251,7 @@ def _scaled_coordinate(number, scale, axis, budget):
 
 
 class VariablePlotCache:
-    """Bounded coordinates for pairs of live immutable source values."""
+    """Bounded coordinates for live immutable sources, with priority for complete pairs."""
 
     def __init__(self, *, max_bytes=8 * 1024 * 1024, max_entries=256):
         self.max_bytes = max_bytes
@@ -225,40 +260,67 @@ class VariablePlotCache:
         self.bytes = 0
         self.prepared = 0
         self.hits = 0
+        self.axis_hits = 0
+        self.converted = 0
+        self.scaled = 0
         self.prepare_seconds = 0.0
 
     def points(self, x, y, settings, budget, scales=(1, 1)):
-        key = id(x), id(y), settings, scales
-        if key in self.entries:
-            x_ref, y_ref, points, size = self.entries[key]
-            if x_ref() is x and y_ref() is y:
-                self.entries.move_to_end(key)
-                self.hits += 1
-                return points
-            self.remove(key)
-        points = self.prepare(x, y, budget, scales)
-        size = len(points.data) + len(points.validity or b"")
-        if self.max_entries and size <= self.max_bytes:
-            self.entries[key] = ref(x), ref(y), points, size
-            self.bytes += size
-            while len(self.entries) > self.max_entries or self.bytes > self.max_bytes:
-                self.remove(next(iter(self.entries)))
+        key = id(x), id(y), settings, budget.limits, scales
+        points = self._find(key, (x, y))
+        if points is not None:
+            self.hits += 1
+            return points
+        axis_keys = tuple((id(value), settings, budget.limits, scale) for value, scale in zip((x, y), scales))
+        points = self.prepare(x, y, budget, scales, axis_keys=axis_keys)
+        self._remember(key, (x, y), points, len(points.data) + len(points.validity or b""))
         return points
 
-    def prepare(self, x, y, budget, scales=(1, 1)):
+    def prepare(self, x, y, budget, scales=(1, 1), *, axis_keys=None):
         self.prepared += 1
         started = perf_counter()
         try:
-            return _prepare_coordinates(x, y, budget) if scales == (1, 1) else _prepare_coordinates(x, y, budget, scales)
+            values = x, y
+            cached = (None, None) if axis_keys is None else tuple(self._find(key, (value,)) for key, value in zip(axis_keys, values))
+            self.axis_hits += sum(axis is not None for axis in cached)
+            axes = _prepare_coordinates(x, y, budget, scales, cached)
+            for index, (value, old, axis, scale) in enumerate(zip(values, cached, axes, scales)):
+                if old is not None or index == 1 and axis is axes[0]:
+                    continue
+                count = len(axis) - len(value.undefined_indices)
+                self.converted += count
+                if scale != 1:
+                    self.scaled += count
+                if axis_keys is not None:
+                    self._remember(axis_keys[index], (value,), axis, getsizeof(axis))
+            return _pack_coordinates(*axes, x.undefined_indices, y.undefined_indices)
         finally:
             self.prepare_seconds += perf_counter() - started
 
+    def _find(self, key, values):
+        if (entry := self.entries.get(key)) is not None:
+            sources, result, _ = entry
+            if all(source() is value for source, value in zip(sources, values, strict=True)):
+                self.entries.move_to_end(key)
+                return result
+            self.remove(key)
+        return None
+
+    def _remember(self, key, values, result, size):
+        if self.max_entries and size <= self.max_bytes:
+            self.entries[key] = tuple(map(ref, values)), result, size
+            self.bytes += size
+            while len(self.entries) > self.max_entries or self.bytes > self.max_bytes:
+                # Individual arrays use spare space. Keep the existing reuse of finished curves.
+                oldest_axis = next((key for key, (sources, _, _) in self.entries.items() if len(sources) == 1), None)
+                self.remove(oldest_axis if oldest_axis is not None else next(iter(self.entries)))
+
     def remove(self, key):
-        self.bytes -= self.entries.pop(key)[3]
+        self.bytes -= self.entries.pop(key)[2]
 
     def prune(self):
-        for key, (x_ref, y_ref, _, _) in tuple(self.entries.items()):
-            if x_ref() is None or y_ref() is None:
+        for key, (sources, _, _) in tuple(self.entries.items()):
+            if any(source() is None for source in sources):
                 self.remove(key)
 
 

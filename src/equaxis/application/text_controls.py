@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from weakref import WeakMethod, ref
+
 from PySide6.QtCore import Qt, QSignalBlocker, QSize, QTimer
 from PySide6.QtGui import QAction, QFont, QTextCharFormat, QTextCursor, QTextListFormat, QTextBlockFormat, QColor, QTextFormat, QPalette
 from PySide6.QtWidgets import QApplication, QFontComboBox, QDoubleSpinBox, QDialog, QFormLayout, QCheckBox, QLabel, QMenu, QToolButton, QWidgetAction
@@ -35,15 +37,16 @@ class _ControlAction(QWidgetAction):
     """Create a real editable control in both the toolbar and its overflow menu."""
     def __init__(self,parent,factory):
         super().__init__(parent)
-        self.factory = factory
+        self._factory = WeakMethod(factory)
 
     def createWidget(self,parent):
-        return self.factory(parent)
+        factory = self._factory()
+        return factory(parent) if factory is not None else None
 
 
 class TextControls:
     def __init__(self,window):
-        self.window = window
+        self._window = ref(window)
         self.editor = window.text_editor
         self.bar = toolbar(window,'text_formatting','Форматирование текста',[])
         self.bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
@@ -103,6 +106,10 @@ class TextControls:
                 widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.update_icons()
 
+    @property
+    def window(self):
+        return self._window()
+
     def _family_control(self,parent):
         control = QFontComboBox(parent)
         control.setMaximumWidth(155)
@@ -141,7 +148,7 @@ class TextControls:
         button = self.bar.widgetForAction(action)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         button.setAccessibleName(title)
-        menu.aboutToHide.connect(lambda:QTimer.singleShot(0,self._restore_focus))
+        menu.aboutToHide.connect(lambda:QTimer.singleShot(0,menu,self._restore_focus))
         return action,menu
 
     def _restore_focus(self):

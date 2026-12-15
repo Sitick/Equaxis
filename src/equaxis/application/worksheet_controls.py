@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 class WorksheetControls(QObject):
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
-        self.window = window
         view = window.view
         self.grid_action = window._action("grid", "Сетка", self._toggle_grid)
         self.snap_action = window._action("snap", "Привязка", self._toggle_snap)
@@ -56,6 +55,10 @@ class WorksheetControls(QObject):
         view.pointer_changed.connect(self._pointer_changed)
         self.sync_grid()
 
+    @property
+    def window(self) -> "MainWindow":
+        return self.parent()
+
     def set_grid(self, grid: GridSettings) -> None:
         if grid.step_mm != self.window.document.grid.step_mm:
             self.window.session.set_settings("Изменить шаг сетки", grid_step_mm=grid.step_mm)
@@ -88,7 +91,7 @@ class WorksheetControls(QObject):
         dialog.deleteLater()
         self.window.activateWindow()
         self.window._focus_editor()
-        QTimer.singleShot(0, self.window._focus_editor)
+        QTimer.singleShot(0, self, self.window._focus_editor)
 
     def _set_zoom(self, zoom: float) -> None:
         self.window.view.set_zoom(zoom)

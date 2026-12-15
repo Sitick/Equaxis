@@ -1,6 +1,7 @@
 """Validated interchange for formula fragments, independent of the system clipboard."""
 
 import json
+import re
 from dataclasses import dataclass
 
 from equaxis.engine import EngineError, parse, serialize
@@ -28,6 +29,8 @@ FORMAT_VERSION = 3
 MAX_CLIPBOARD_BYTES = DEFAULT_LIMITS.max_expression_length * 32
 _FIELDS = {"kind", "children", "token", "draft"}
 _MATRIX_FIELDS = _FIELDS | {"rows", "cols"}
+# Ordinary text, including Base64, contains none of the characters that affect nesting.
+_JSON_STRUCTURE = re.compile(r'["\\{}\[\]]')
 
 
 class ClipboardError(ValueError):
@@ -94,17 +97,20 @@ def _unique_members(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def _check_json_depth(document: str, max_depth: int) -> None:
+def _check_json_depth(document: str, max_depth: int, *, envelope_depth: int = 0) -> None:
     # The envelope adds one object. An edit node can add an object and a children array.
-    max_json_depth = 1 + 2 * max_depth
+    max_json_depth = envelope_depth + 1 + 2 * max_depth
     depth = 0
-    quoted = escaped = False
-    for char in document:
+    quoted = False
+    escaped_at = -1
+    for token in _JSON_STRUCTURE.finditer(document):
+        index = token.start()
+        char = document[index]
         if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
+            if index == escaped_at:
+                continue
+            if char == '\\':
+                escaped_at = index + 1
             elif char == '"':
                 quoted = False
         elif char == '"':
@@ -468,9 +474,11 @@ def paste_content(
             return _paste_issue(state, "unit_requires_expression", "Для вставки единицы нужна позиция единицы")
     trailing = _at_edge(tree, (), right=True)
     end_context = editing_context(tree, trailing)
-    if get_at(tree, end_context.address).kind == Kind.ATTACH_UNIT and end_context.position == Position.AFTER:
+    if end_context.position == Position.AFTER:
+        end_node = get_at(tree, end_context.address)
         # Match the position outside the unit reached by closing it with }.
-        trailing = end_context
+        if isinstance(end_node, EditNode) and end_node.kind == Kind.ATTACH_UNIT:
+            trailing = end_context
     if replacement:
         return replace_selection(state, tree, limits=limits, cursor=trailing)
     address = cursor.address

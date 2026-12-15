@@ -9,7 +9,6 @@ from equaxis.engine.settings import CalculationSettings
 
 from .calculation import BindingTrace, ResultPhase, draft_target
 from .calculation_cache import region_content
-from .order import calculation_order
 from .plot import NamedSeries, PlotRegion, source_names
 from .regions import RegionDisplay
 
@@ -29,7 +28,7 @@ class PlotDependencyBasis:
 
     @classmethod
     def capture(cls, document, results):
-        ordered = calculation_order(document.regions, document.row_height_mm)
+        ordered = document.ordered_calculation_regions
         last_plot = max((index for index, region in enumerate(ordered)
                          if isinstance(region, PlotRegion) and isinstance(region.series, NamedSeries)
                          and results[region.id].plot_point_count), default=-1)
@@ -63,7 +62,7 @@ def unchanged_plots(before, after, results):
     if not any(record.plot_point_count for record in results.values()):
         return frozenset()
     dirty, retained = set(), set()
-    for old, new in zip(before.traces, calculation_order(after.regions, after.row_height_mm)):
+    for old, new in zip(before.traces, after.ordered_calculation_regions):
         is_plot = isinstance(new, PlotRegion)
         if old.content[0] != new.id or (old.display is None) != is_plot:
             # A different order may change which definition is visible.

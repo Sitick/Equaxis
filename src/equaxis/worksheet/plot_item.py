@@ -526,16 +526,17 @@ class VectorPlotItem(QGraphicsItem):
             if isolated.any():
                 symbol = np.where(isolated, "o", None)
         self._fallback_symbols[identifier] = symbol
+        x, y = xy.T
         if any(self._log_axes):
             self._physical[identifier] = xy
-            xy = xy.copy()
-            for index, logarithmic in enumerate(self._log_axes):
-                if logarithmic:
-                    xy[:, index] = np.log10(xy[:, index])
+            if self._log_axes[0]:
+                x = np.log10(x)
+            if self._log_axes[1]:
+                y = np.log10(y)
         else:
             self._physical.pop(identifier, None)
         appearance = self._style_key(style, color)
-        curve.setData(xy[:, 0], xy[:, 1], connect=connect, skipFiniteCheck=True,
+        curve.setData(x, y, connect=connect, skipFiniteCheck=True,
                       **self._curve_options(identifier, style, color, appearance[-1]))
         self._styles[curve] = appearance
         return bool(len(xy))

@@ -55,7 +55,7 @@ def vector_presentation(value: VectorValue, display: DisplaySettings, result: 'I
     from .presentation_text import _matrix_text, result_text, unit_text
     from .result_formatting import _presentation, _quantity_matrix
     from .diagnostics import EngineError
-    from .formatting import _quantity_matrix_units, check_output_length, format_matrix
+    from .formatting import _matrix_cells, _quantity_matrix_units, check_output_length
 
     size = len(value.matrix)
     edge = VECTOR_PREVIEW_EDGE
@@ -94,14 +94,16 @@ def vector_presentation(value: VectorValue, display: DisplaySettings, result: 'I
     policy = replace(budget.limits, max_output_length=MAX_VECTOR_COPY_BYTES)
     complete = numbers = None
     if isinstance(value, MatrixValue):
-        try:
-            _, cells = format_matrix(value, display, policy)
-        except EngineError:
-            pass
-        else:
-            # Only the preview has per-cell presentation data. The clipboard
-            # uses the same text serializer for both orientations.
-            complete = _matrix_text(value.rows, value.cols, cells)
+        # Every cell has at least one character. Count the brackets and
+        # separators of the actual clipboard layout before formatting cells.
+        minimum_length = 3 * size if value.rows == 1 else 6 * size - 1
+        if minimum_length <= MAX_VECTOR_COPY_BYTES:
+            try:
+                cells = _matrix_cells(value, display, policy)
+            except EngineError:
+                pass
+            else:
+                complete = _matrix_text(value.rows, value.cols, cells)
     else:
         copy_budget = EvaluationBudget(policy)
         copy_budget.remaining = budget.remaining

@@ -3,9 +3,10 @@
 from decimal import Decimal, localcontext
 from html import escape
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QGridLayout, QLabel, QScrollArea, QStyle, QStyleOptionToolButton, QStylePainter, QToolButton, QVBoxLayout, QWidget,
+    QGridLayout, QLabel, QLayout, QScrollArea, QStyle, QStyleOptionToolButton, QStylePainter, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from equaxis.units.constants import BUILTIN_CONSTANTS, BuiltinConstant, ConstantCategory
@@ -56,8 +57,13 @@ class _ConstantButtons(QWidget):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(3)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # A wide grid must be able to shrink before its resize event can reflow it.
+        self.grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.columns = 0
         self._arrange(1)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.buttons[0].minimumWidth(), self.grid.minimumSize().height())
 
     def _arrange(self, columns: int):
         if self.columns == columns:
@@ -66,6 +72,7 @@ class _ConstantButtons(QWidget):
         for index, button in enumerate(self.buttons):
             self.grid.removeWidget(button)
             self.grid.addWidget(button, index // columns, index % columns)
+        self.updateGeometry()
 
     def resizeEvent(self, event):
         spacing = self.grid.spacing()
@@ -100,40 +107,49 @@ def constant_groups(menu, action_for):
     return groups
 
 
-def constants_panel(math, insert, menu) -> QScrollArea:
-    content = QWidget()
-    layout = QVBoxLayout(content)
-    layout.setContentsMargins(5, 5, 5, 5)
-    layout.setSpacing(4)
-    def action_for(item):
-        return math.add(f"constant.{item.identifier}", item.label, lambda: insert(item.identifier))
+class ConstantsPanel(QScrollArea):
+    def __init__(self, math, insert, menu):
+        super().__init__()
 
-    for category, actions in constant_groups(menu, action_for):
-        label = QLabel(category.value)
-        label.setWordWrap(True)
-        layout.addWidget(label)
-        buttons = []
-        for item, action in actions:
-            button = _ConstantButton()
-            button.setObjectName(f"constant.{item.identifier}")
-            button.setDefaultAction(action)
-            button.setAccessibleName(item.name)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            symbol = QLabel(_symbol(item), button)
-            symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            symbol.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            button.setFixedSize(max(34, symbol.sizeHint().width() + 10), max(25, symbol.sizeHint().height() + 6))
-            symbol.setGeometry(button.rect())
-            button.setToolTip(action.toolTip())
-            buttons.append(button)
-        width = max(button.width() for button in buttons)
-        for button in buttons:
-            button.setFixedWidth(width)
-            button.findChild(QLabel).setGeometry(button.rect())
-        layout.addWidget(_ConstantButtons(buttons))
-    layout.addStretch()
-    panel = QScrollArea()
-    panel.setWidget(content)
-    panel.setWidgetResizable(True)
-    panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    return panel
+        def action_for(item):
+            return math.add(f"constant.{item.identifier}", item.label, lambda: insert(item.identifier))
+
+        self._groups = constant_groups(menu, action_for)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def populate(self, visible: bool) -> None:
+        if not visible or self.widget() is not None:
+            return
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(5, 5, 5, 5)
+        layout.setSpacing(4)
+
+        for category, actions in self._groups:
+            label = QLabel(category.value)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            buttons = []
+            for item, action in actions:
+                button = _ConstantButton()
+                button.setObjectName(f"constant.{item.identifier}")
+                button.setDefaultAction(action)
+                button.setAccessibleName(item.name)
+                button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                symbol = QLabel(_symbol(item), button)
+                symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                symbol.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                size = symbol.sizeHint()
+                button.setFixedSize(max(34, size.width() + 10), max(25, size.height() + 6))
+                symbol.setGeometry(button.rect())
+                button.setToolTip(action.toolTip())
+                buttons.append(button)
+            width = max(button.width() for button in buttons)
+            for button in buttons:
+                button.setFixedWidth(width)
+                button.findChild(QLabel).setGeometry(button.rect())
+            layout.addWidget(_ConstantButtons(buttons))
+        layout.addStretch()
+        self.setWidget(content)

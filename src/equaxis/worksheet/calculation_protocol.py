@@ -7,8 +7,8 @@ import math
 
 from equaxis.engine import Diagnostic, EngineError
 from equaxis.engine.isolated import (
-    IsolatedResult, IsolatedStatus, _decode_dimension, _encode_dimension, _unique_fields, decode_isolated_result,
-    encode_isolated_result,
+    PROTOCOL_VERSION as ISOLATED_VERSION, IsolatedResult, IsolatedStatus, _decode_dimension, _encode_dimension,
+    _isolated_result_fields, _unique_fields, decode_isolated_result,
 )
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits, calculation_limits
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
@@ -29,6 +29,7 @@ VERSION = 1
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_REPLY_BYTES = 32 * 1024 * 1024
 MAX_BINDING_READS = 256
+_DEFAULT_REGION_DISPLAY = RegionDisplay()
 
 
 @dataclass(frozen=True)
@@ -90,11 +91,13 @@ def read_message(payload: bytes, maximum: int) -> dict:
     _check_json_depth(text, DEFAULT_LIMITS.max_ast_depth + 40)
     def invalid_constant(value):
         raise ValueError(f"Non-finite JSON constant: {value}")
-    data = json.loads(text, object_pairs_hook=_unique_fields, parse_constant=invalid_constant)
+    return json.loads(text, object_pairs_hook=_unique_fields, parse_constant=invalid_constant)
+
+
+def _message_tag(data) -> RequestTag:
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != VERSION:
         raise ValueError("Unsupported worksheet calculation protocol")
-    _tag(data)
-    return data
+    return _tag(data)
 
 
 def display_data(display: RegionDisplay) -> dict:
@@ -119,33 +122,45 @@ def read_display(data) -> RegionDisplay:
 
 
 def encode_snapshot(snapshot: CalculationSnapshot) -> bytes:
+    return message(_snapshot_data(snapshot), MAX_REQUEST_BYTES)
+
+
+def _snapshot_data(snapshot: CalculationSnapshot) -> dict:
     document = snapshot.document
     if len(document.regions) > snapshot.pass_limits.max_regions:
         raise ValueError("Too many regions in calculation snapshot")
     regions = []
     size = 4096  # Reserve the small fixed header before constructing the complete frame.
     for region in document.regions:
-        row = {"id": region.id, "position": asdict(region.position)}
+        row = {"id": region.id, "position": {"x_mm": region.position.x_mm, "y_mm": region.position.y_mm}}
         if isinstance(region, PlotRegion):
             row["series"] = series_fields(region.series, include_style=False)
         else:
-            row.update(source=region.source, display=display_data(region.display),
-                       draft=json.loads(encode_tree(region.draft)) if region.draft is not None else None)
+            row["source"] = region.source
+            if region.display != _DEFAULT_REGION_DISPLAY:
+                row["display"] = display_data(region.display)
+            if region.draft is not None:
+                row["draft"] = json.loads(encode_tree(region.draft))
         size += len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if size > MAX_REQUEST_BYTES:
             raise ValueError("Calculation snapshot exceeds the byte limit")
         regions.append(row)
-    return message({**asdict(snapshot.tag), "operation": "calculate", "regions": regions,
+    return {"version": VERSION, **asdict(snapshot.tag), "operation": "calculate", "regions": regions,
         "calculation": asdict(document.calculation), "row_height_mm": document.row_height_mm, 'display':asdict(document.display),
-        "limits": asdict(snapshot.limits), "pass_limits": asdict(snapshot.pass_limits)}, MAX_REQUEST_BYTES)
+        "limits": asdict(snapshot.limits), "pass_limits": asdict(snapshot.pass_limits)}
 
 
 def decode_snapshot(payload: bytes) -> CalculationSnapshot:
-    data = read_message(payload, MAX_REQUEST_BYTES)
-    document_display = DisplaySettings(**data.pop('display')) if 'display' in data else DisplaySettings()
-    if set(data) != {"version", "document_id", "revision", "request_id", "operation", "regions",
-                    "calculation", "row_height_mm", "limits", "pass_limits"} or data["operation"] != "calculate":
+    return _read_snapshot_data(read_message(payload, MAX_REQUEST_BYTES))
+
+
+def _read_snapshot_data(data) -> CalculationSnapshot:
+    tag = _message_tag(data)
+    fields = {"version", "document_id", "revision", "request_id", "operation", "regions",
+              "calculation", "row_height_mm", "limits", "pass_limits"}
+    if not fields <= data.keys() <= fields | {"display"} or data["operation"] != "calculate":
         raise ValueError("Invalid calculation snapshot fields")
+    document_display = DisplaySettings(**data.get('display', {}))
     settings = CalculationSettings(**data["calculation"])
     hard_limits = replace(calculation_limits(settings), max_vector_elements=100_000)
     limits = EvaluationLimits(**data["limits"])
@@ -157,10 +172,11 @@ def decode_snapshot(payload: bytes) -> CalculationSnapshot:
     if not isinstance(data["regions"], list) or len(data["regions"]) > pass_limits.max_regions:
         raise ValueError("Invalid snapshot regions")
     regions = []
+    formula_fields = {"id", "source", "position"}
+    formula_options = formula_fields | {"draft", "display"}
+    plot_fields = {"id", "position", "series"}
     for region in data["regions"]:
-        if not isinstance(region, dict) or set(region) not in (
-            {"id", "source", "draft", "position", "display"}, {"id", "position", "series"},
-        ):
+        if not isinstance(region, dict) or not (region.keys() == plot_fields or formula_fields <= region.keys() <= formula_options):
             raise ValueError("Invalid calculation region")
         if not isinstance(region["id"], str) or not 1 <= len(region["id"]) <= MAX_REGION_ID_LENGTH:
             raise ValueError("Invalid calculation region id")
@@ -169,21 +185,31 @@ def decode_snapshot(payload: bytes) -> CalculationSnapshot:
             continue
         if not isinstance(region["source"], str) or len(region["source"]) > DEFAULT_LIMITS.max_expression_length:
             raise ValueError("Invalid calculation source")
-        draft = decode_tree(json.dumps(region["draft"]).encode("utf-8")) if region["draft"] is not None else None
-        regions.append(MathRegion(region["source"], Position(**region["position"]), read_display(region["display"]), region["id"], draft=draft))
+        draft_data = region.get("draft")
+        draft = decode_tree(json.dumps(draft_data).encode("utf-8")) if draft_data is not None else None
+        display = read_display(region["display"]) if "display" in region else _DEFAULT_REGION_DISPLAY
+        regions.append(MathRegion(region["source"], Position(**region["position"]), display, region["id"], draft=draft))
     if document_display.decimal_places > DEFAULT_LIMITS.max_precision:
         raise ValueError('Invalid document display precision')
     document = Worksheet(tuple(regions), calculation=settings, row_height_mm=data["row_height_mm"], display=document_display)
-    return CalculationSnapshot(_tag(data), document, limits, pass_limits)
+    return CalculationSnapshot(tag, document, limits, pass_limits)
 
 
 def encode_format(tag: RequestTag, calculation_request: int, preferences: dict[str, RegionDisplay]) -> bytes:
-    return message({**asdict(tag), "operation": "format", "calculation_request": calculation_request,
-                    "regions": {key: display_data(value) for key, value in preferences.items()}}, MAX_REQUEST_BYTES)
+    return message(_format_data(tag, calculation_request, preferences), MAX_REQUEST_BYTES)
+
+
+def _format_data(tag, calculation_request, preferences):
+    return {"version": VERSION, **asdict(tag), "operation": "format", "calculation_request": calculation_request,
+            "regions": {key: display_data(value) for key, value in preferences.items()}}
 
 
 def decode_format(payload: bytes):
-    data = read_message(payload, MAX_REQUEST_BYTES)
+    return _read_format_data(read_message(payload, MAX_REQUEST_BYTES))
+
+
+def _read_format_data(data):
+    tag = _message_tag(data)
     if set(data) != {"version", "document_id", "revision", "request_id", "operation", "calculation_request", "regions"} or data["operation"] != "format":
         raise ValueError("Invalid formatting request")
     if type(data["calculation_request"]) is not int or not 1 <= data["calculation_request"] < 2**63:
@@ -192,7 +218,7 @@ def decode_format(payload: bytes):
         raise ValueError("Invalid format region set")
     if any(not isinstance(key, str) or not 1 <= len(key) <= 128 for key in data["regions"]):
         raise ValueError("Invalid format region identifier")
-    return _tag(data), data["calculation_request"], {key: read_display(value) for key, value in data["regions"].items()}
+    return tag, data["calculation_request"], {key: read_display(value) for key, value in data["regions"].items()}
 
 
 @dataclass(frozen=True)
@@ -223,6 +249,8 @@ class ReplyBasis:
             return True
         if previous is None:
             return False
+        if record.points is None and previous.points is None and record.plot_data is None and previous.plot_data is None:
+            return previous == record and previous.binding_trace == record.binding_trace
         if record.plot_data is None or previous.plot_data is None:
             return self.previous_points(record) and previous == record
         left, right = previous.plot_data.curves, record.plot_data.curves
@@ -259,6 +287,14 @@ def _encode_plot(record, basis, point_indices):
 
 
 def encode_reply(reply: CalculationReply, *, basis: ReplyBasis | None = None) -> bytes:
+    return message(_reply_data(reply, basis=basis), MAX_REPLY_BYTES)
+
+
+def _presentation_data(result):
+    return {"version": ISOLATED_VERSION, **_isolated_result_fields(result)}
+
+
+def _reply_data(reply, *, basis=None):
     catalogs, catalog_ids = [], {}
     rows = []
     point_indices = {}
@@ -275,14 +311,14 @@ def encode_reply(reply: CalculationReply, *, basis: ReplyBasis | None = None) ->
             continue
         if record.catalog not in catalog_ids:
             catalog_ids[record.catalog] = len(catalogs)
-            encoded_catalog = encode_isolated_result(IsolatedResult(status=IsolatedStatus.DEFINITION, custom_units=record.catalog))
-            size += len(encoded_catalog)
+            encoded_catalog = _presentation_data(IsolatedResult(status=IsolatedStatus.DEFINITION, custom_units=record.catalog))
+            size += len(json.dumps(encoded_catalog, ensure_ascii=False).encode("utf-8"))
             if size > MAX_REPLY_BYTES:
                 raise ValueError("Calculation catalogs exceed the byte limit")
-            catalogs.append(json.loads(encoded_catalog))
+            catalogs.append(encoded_catalog)
         row = {"id": record.region_id, "phase": record.phase, "address": record.address,
                      "show_result": record.show_result, "catalog": catalog_ids[record.catalog],
-                     "presentation": json.loads(encode_isolated_result(record.presentation)) if record.presentation else None}
+                     "presentation": _presentation_data(record.presentation) if record.presentation else None}
         trace = record.binding_trace
         if (reply.operation == "calculate" and trace is not None
                 and len(trace.reads) + len(trace.physical_reads) <= MAX_BINDING_READS):
@@ -304,10 +340,10 @@ def encode_reply(reply: CalculationReply, *, basis: ReplyBasis | None = None) ->
         if size > MAX_REPLY_BYTES:
             raise ValueError("Calculation results exceed the byte limit")
         rows.append(row)
-    diagnostic = json.loads(encode_isolated_result(IsolatedResult(status=IsolatedStatus.ERROR, diagnostic=reply.diagnostic))) if reply.diagnostic else None
-    return message({**asdict(reply.tag), "operation": reply.operation, "regions": rows, "catalogs": catalogs,
+    diagnostic = _presentation_data(IsolatedResult(status=IsolatedStatus.ERROR, diagnostic=reply.diagnostic)) if reply.diagnostic else None
+    return {"version": VERSION, **asdict(reply.tag), "operation": reply.operation, "regions": rows, "catalogs": catalogs,
                     "completed": reply.completed, "diagnostic": diagnostic, "operations": reply.operations,
-                    "elapsed_seconds": reply.elapsed_seconds, "executed_operations": reply.executed_operations}, MAX_REPLY_BYTES)
+                    "elapsed_seconds": reply.elapsed_seconds, "executed_operations": reply.executed_operations}
 
 
 def _read_points(encoded, limits, validity=None):
@@ -420,11 +456,14 @@ def _read_plot(data, limits, previous, request, point_sources):
 
 def decode_reply(payload: bytes, *, limits: EvaluationLimits = DEFAULT_LIMITS,
                  basis: ReplyBasis | None = None) -> CalculationReply:
-    data = read_message(payload, MAX_REPLY_BYTES)
+    return _read_reply_data(read_message(payload, MAX_REPLY_BYTES), limits=limits, basis=basis)
+
+
+def _read_reply_data(data, *, limits, basis=None):
+    tag = _message_tag(data)
     if set(data) != {"version", "document_id", "revision", "request_id", "operation", "regions", "catalogs",
                     "completed", "diagnostic", "operations", "elapsed_seconds", "executed_operations"} or data["operation"] not in ("calculate", "format"):
         raise ValueError("Invalid calculation reply fields")
-    tag = _tag(data)
     if data["operation"] != "calculate" or basis is not None and not basis.matches(tag):
         basis = None
     if type(data["completed"]) is not bool or type(data["operations"]) is not int or not 0 <= data["operations"] <= 10_000_000:

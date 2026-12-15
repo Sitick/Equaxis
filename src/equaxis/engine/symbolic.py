@@ -36,7 +36,7 @@ from .functions import (
     SymbolicTransformation, resolve_function,
 )
 from .integration import antiderivative, definite_integral
-from .limits import ARITHMETIC, EvaluationBudget, check_arithmetic, check_matrix_size, check_number, make_number
+from .limits import ARITHMETIC, EvaluationBudget, _children, check_arithmetic, check_matrix_size, check_number, make_number
 from .matrix_arithmetic import matrix_index
 from .numerics import calculate_number, retain_float, stored_number
 from .quantity_arithmetic import QuantityArithmetic, _TRIGONOMETRIC, _dimensioned_argument_message
@@ -89,6 +89,38 @@ _PointBindings = Mapping[sp.Expr, Callable[[], SymbolicValue]]
 _PreparedValue = TypeVar("_PreparedValue")
 SymbolicResultValue = SymbolicValue | SymbolicMatrix | UndefinedValue
 _Cell = SymbolicValue | UndefinedValue
+
+
+def _fixed_scalar_operand(expression: Expression, function: UserFunction, coordinate: str, limit: int) -> bool:
+    """Prove that a scalar formal operand reads only the coordinate and lexical snapshots."""
+    pending = [(expression, function, frozenset({coordinate}), frozenset(function.parameters))]
+    while pending and len(pending) <= limit:
+        node, owner, bound, varying = pending.pop()
+        limit -= 1
+        match node:
+            case Name(identifier):
+                if identifier not in bound and (identifier in varying or
+                        not isinstance(owner.captured.get(identifier), (ScalarValue, QuantityValue))):
+                    return False
+            case Number() | ConstantReference():
+                continue
+            case Call(Name(name), arguments):
+                if name in SYMBOLIC_FUNCTIONS and name != "root":
+                    pending.extend((arg, owner, bound, varying) for arg in arguments)
+                    continue
+                callee = owner.captured.get(name)
+                if (name in bound or name in varying or not isinstance(callee, UserFunction)
+                        or not callee._snapshot_captures):
+                    return False
+                pending.append((callee.body, callee, frozenset(callee.parameters), frozenset()))
+                pending.extend((arg, owner, bound, varying) for arg in arguments)
+            case Group() | Unary() | Binary() | AttachUnit() | ConvertUnit():
+                pending.extend((child, owner, bound, varying) for child in _children(node))
+            case _:
+                # Nested analysis, pointwise transformations, arrays, and solvers can
+                # inspect the current call point or change the symbolic context.
+                return False
+    return not pending
 
 
 def _fail(code: str, message: str, node: Expression) -> NoReturn:
@@ -448,6 +480,53 @@ class SymbolicContext:
         return self.budget.prepared.prepare(operation, id(scope.function), node, self.budget,
                                             inputs, formals, build, expressions, controls=controls)
 
+    def _formal_operand(
+        self, operation: str, node: Expression, expression: Expression, scope: EvaluationContext,
+        local: Mapping[str, SymbolicValue], variable: Name, model: SymbolicValue, formal: sp.Symbol,
+        *, numeric: bool, checks: list[sp.Expr] | None = None,
+    ) -> tuple[SymbolicResultValue, sp.Symbol]:
+        def visit():
+            return self.visit(expression, scope, {**local, variable.identifier: replace(model, number=formal)})
+
+        owner = scope.function
+        if (not numeric or local or type(scope) is not EvaluationContext or owner is None or
+                not owner._snapshot_captures or scope.unit_registry is not owner._unit_registry or
+                not self.budget.can_replay_operand):
+            return visit(), formal
+        prepared = self.budget.prepared
+        if not prepared.reuse_operands:
+            if prepared.metrics is not None:
+                prepared.metrics.operand_walks[operation] += 1
+            return visit(), formal
+
+        def build():
+            value = visit()
+            return value, tuple(checks or ()), self.formal
+
+        def retain(result):
+            return isinstance(result[0], SymbolicValue) and _fixed_scalar_operand(
+                expression, owner, variable.identifier, prepared.max_entry_weight,
+            )
+
+        def expressions(result):
+            value, guards, _ = result
+            yield value.number
+            yield from value.guards
+            yield from guards
+            if value.preferred_unit is not None:
+                yield value.preferred_unit.scale
+                yield value.preferred_unit.offset
+
+        (value, guards, used_formal), (prepared_formal,) = prepared.prepare(
+            operation, id(owner), node, self.budget, (), (formal,), build, expressions,
+            controls=(self.budget.depth, model.dimension, model.kind, self.numeric_precision, self.budget.preserve_float),
+            owner=owner, retain=retain,
+        )
+        if checks is not None:
+            checks[:] = guards
+        self.formal |= used_formal
+        return value, prepared_formal
+
     def _name(self, node: Name, scope: EvaluationContext, local: dict[str, SymbolicValue]) -> SymbolicResultValue:
         name = node.identifier
         if name in local:
@@ -602,10 +681,14 @@ class SymbolicContext:
         if self.numeric_precision is not None:
             self._points[formal] = outward
         try:
-            operand = self.visit(node.expression, scope, {**local, variable.identifier: replace(model, number=formal)})
+            operand, prepared_formal = self._formal_operand(
+                node.notation, node, node.expression, scope, local, variable, model, formal,
+                numeric=evaluate_argument is not None,
+            )
         finally:
             self._points.pop(formal, None)
             self._checking_point = check_point
+        formal = prepared_formal
         self._homogeneous_operand(operand, node.expression)
         def differentiate(cell: SymbolicValue) -> SymbolicValue:
             if cell.kind is UnitKind.ABSOLUTE_TEMPERATURE:
@@ -804,7 +887,10 @@ class SymbolicContext:
             self.domain_checks = checks = []
             self._checking_point = False
             try:
-                operand = self.visit(expression, scope, {**local, variable.identifier: replace(model, number=formal)})
+                operand, formal = self._formal_operand(
+                    notation, node, expression, scope, local, variable, model, formal,
+                    numeric=evaluate_argument is not None, checks=checks,
+                )
             finally:
                 self.domain_checks = outer_checks
                 self._checking_point = check_point

@@ -1,7 +1,6 @@
 """Persistent document worker, bounded frames and latest-revision scheduling."""
 
 from dataclasses import replace
-import json
 from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -10,8 +9,9 @@ from equaxis.engine.isolated import worker_python
 from equaxis.math_editor.evaluation_process import EvaluationProcess
 from .calculation_controller import CalculationController
 from .calculation_protocol import (
-    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, decode_reply, encode_format, encode_snapshot,
+    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, _read_reply_data, _format_data, _snapshot_data,
 )
+from .model import Worksheet
 from .session_protocol import frame, read_frame
 from .settings import DEFAULT_DEBOUNCE_MS, validate_debounce_ms
 from .plot import PlotRegion
@@ -41,7 +41,7 @@ class DocumentProcess(EvaluationProcess):
 
     def start_document(self, snapshot, *, full=True):
         assert self.idle or self.ready
-        payload = json.loads(encode_snapshot(snapshot))
+        payload = _snapshot_data(snapshot)
         payload['full'] = full
         self.tag = snapshot.tag
         self.operation = 'calculate'
@@ -58,6 +58,8 @@ class DocumentProcess(EvaluationProcess):
         if self.idle:
             self.session_id = None
             self._buffer = b''
+            self._cached_records = ()
+            self._reply_basis = None
             self._process.start(self._command[0], self._command[1:])
         else:
             self._send_pending()
@@ -85,7 +87,11 @@ class DocumentProcess(EvaluationProcess):
         self._chunks = []
         self._reply_bytes = 0
         self._timeout.start(5000)
-        self._write(frame(self.session_id, 'request', json.loads(encode_format(tag, calculation_request, preferences))))
+        encoded = frame(self.session_id, 'request', _format_data(tag, calculation_request, preferences))
+        if len(encoded) > MAX_REQUEST_BYTES:
+            self._fail('calculation_request_error', 'Превышен размер запроса сессии')
+        else:
+            self._write(encoded)
 
     def reset_cache(self):
         if not self.ready:
@@ -96,8 +102,8 @@ class DocumentProcess(EvaluationProcess):
         self._write(frame(self.session_id, 'reset'))
         return True
 
-    def _decode_reply(self, line):
-        result = decode_reply(line, limits=self._limits, basis=self._reply_basis)
+    def _decode_reply(self, data):
+        result = _read_reply_data(data, limits=self._limits, basis=self._reply_basis)
         if result.tag != self.tag or result.operation != self.operation:
             raise ValueError('Mismatched calculation tag')
         return result
@@ -138,7 +144,7 @@ class DocumentProcess(EvaluationProcess):
                             or count != prefix + len(self._chunks) or not isinstance(self.statistics, dict)
                             or self.operation == 'format' and prefix):
                             raise ValueError('Invalid reply completion')
-                    reply = self._decode_reply(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+                    reply = self._decode_reply(payload)
                     if envelope['kind'] == 'chunk':
                         if not 1 <= len(reply.regions) <= 32:
                             raise ValueError('Invalid chunk length')
@@ -146,6 +152,8 @@ class DocumentProcess(EvaluationProcess):
                     else:
                         if reply.regions:
                             raise ValueError('Unexpected completion records')
+                        if prefix and (not reply.completed or self._reply_basis is None or not self._reply_basis.matches(reply.tag)):
+                            raise ValueError('Unexpected reused reply prefix')
                         reply = replace(reply, regions=(*self._cached_records[:prefix], *self._chunks))
                         if reply.completed:
                             if self.operation == 'calculate':
@@ -309,7 +317,8 @@ class WorksheetCalculation(QObject):
         else:
             if self.controller.visibility_changed:
                 self.changed.emit()
-            self._format_if_ready()
+            if self.controller.formatting_changed:
+                self._format_if_ready()
         return False
 
     def _automatic_request(self):
@@ -408,3 +417,5 @@ class WorksheetCalculation(QObject):
         self._obsolete.stop()
         if self._worker is not None:
             self._worker.close()
+        self._source_document = Worksheet()
+        self.controller = CalculationController(self._source_document)

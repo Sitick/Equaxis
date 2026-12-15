@@ -297,7 +297,8 @@ def _define_function(node: FunctionDefinition, context: EvaluationContext, budge
             case ConstantReference():
                 _constant(expression, budget)
         pending.extend((child, local_names) for child in reversed(children))
-    return UserFunction(parameters, node.body, context.snapshot(captures), _unit_registry=context.unit_registry)
+    return UserFunction(parameters, node.body, context.snapshot(captures), _unit_registry=context.unit_registry,
+                        _snapshot_captures=True)
 
 
 def _call_user_function(

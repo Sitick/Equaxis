@@ -205,6 +205,10 @@ def _message(fields: dict) -> bytes:
 
 
 def encode_isolated_result(result: IsolatedResult) -> bytes:
+    return _message(_isolated_result_fields(result))
+
+
+def _isolated_result_fields(result: IsolatedResult) -> dict:
     preview = result.vector_preview
     reply = asdict(replace(result, quantity=None, quantity_matrix=None, dimension=None, custom_units=(), symbolic=None,
                            vector_preview=replace(preview, quantity_sample=None) if preview is not None else None))
@@ -250,7 +254,7 @@ def encode_isolated_result(result: IsolatedResult) -> bytes:
             encoded_preview["quantity_sample"] = _encode_quantity_matrix(preview.quantity_sample)
         else:
             del encoded_preview["quantity_sample"]
-    return _message(reply)
+    return reply
 
 
 def _encode_quantity_matrix(matrix: QuantityMatrixPresentation) -> dict:

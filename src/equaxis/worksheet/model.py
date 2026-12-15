@@ -1,6 +1,7 @@
 """Immutable document snapshots with stable, unique region identifiers."""
 
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
 
@@ -30,12 +31,21 @@ class Worksheet:
     pages: PageSettings = field(default_factory=PageSettings)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.regions, tuple) or any(not isinstance(r, Region) for r in self.regions):
+        if not isinstance(self.regions, tuple):
             raise ValueError("Regions must be an immutable tuple of worksheet regions")
-        if len({r.id for r in self.regions}) != len(self.regions):
+        indices = {}
+        image_pixels = 0
+        for index, region in enumerate(self.regions):
+            if not isinstance(region, Region):
+                raise ValueError("Regions must be an immutable tuple of worksheet regions")
+            indices[region.id] = index
+            if isinstance(region, ImageRegion):
+                image_pixels += region.image.width * region.image.height
+        if len(indices) != len(self.regions):
             raise ValueError("Duplicate region ID")
-        if sum(r.image.width * r.image.height for r in self.regions if isinstance(r, ImageRegion)) > MAX_DOCUMENT_IMAGE_PIXELS:
+        if image_pixels > MAX_DOCUMENT_IMAGE_PIXELS:
             raise ValueError("Суммарное разрешение изображений в листе превышает 48 Мп")
+        object.__setattr__(self, "_region_indices", indices)
         if not isinstance(self.grid, GridSettings) or not isinstance(self.title, str):
             raise ValueError("Invalid worksheet settings")
         from .order import validate_row_height
@@ -49,7 +59,7 @@ class Worksheet:
         if not isinstance(self.pages, PageSettings):
             raise ValueError("Invalid page settings")
 
-    @property
+    @cached_property
     def math_regions(self) -> tuple[MathRegion,...]:
         return tuple(r for r in self.regions if isinstance(r,MathRegion))
 
@@ -57,7 +67,7 @@ class Worksheet:
         regions = self.math_regions
         return self if len(regions) == len(self.regions) else replace(self, regions=regions)
 
-    @property
+    @cached_property
     def calculation_regions(self) -> tuple[MathRegion | PlotRegion, ...]:
         return tuple(r for r in self.regions if takes_part_in_calculation(r))
 
@@ -65,23 +75,39 @@ class Worksheet:
         regions = self.calculation_regions
         return self if len(regions) == len(self.regions) else replace(self, regions=regions)
 
+    @cached_property
+    def ordered_calculation_regions(self) -> tuple[MathRegion | PlotRegion, ...]:
+        from .order import spatial_order
+        return spatial_order(self.calculation_regions, self.row_height_mm)
+
     def effective_display(self, region: MathRegion) -> RegionDisplay:
         """Resolve the settings used by the calculation worker."""
         display = region.display
+        if display.inherit and display.result_unit is None and not display.cell_units:
+            return self._inherited_display
         if display.inherit or display.vector_orientation != VectorOrientation.BY_SHAPE:
             return replace(display, formatting=self.display if display.inherit else display.formatting,
                            inherit=False, vector_orientation=VectorOrientation.BY_SHAPE)
         return display
 
+    @cached_property
+    def _inherited_display(self) -> RegionDisplay:
+        return RegionDisplay(formatting=self.display)
+
     def region(self, identifier: str) -> Region:
-        for region in self.regions:
-            if region.id == identifier:
-                return region
-        raise KeyError(identifier)
+        return self.regions[self._region_indices[identifier]]
+
+    def regions_in_storage_order(self, identifiers) -> tuple[Region, ...]:
+        return tuple(self.regions[index] for index in sorted(self._region_indices[key] for key in identifiers))
 
     def replace_region(self, region: Region) -> "Worksheet":
-        self.region(region.id)
-        return replace(self, regions=tuple(region if r.id == region.id else r for r in self.regions))
+        return self.replace_regions((region,))
+
+    def replace_regions(self, regions: tuple[Region, ...]) -> "Worksheet":
+        updated = list(self.regions)
+        for region in regions:
+            updated[self._region_indices[region.id]] = region
+        return replace(self, regions=tuple(updated))
 
     def add_region(self, region: Region) -> "Worksheet":
         return replace(self, regions=(*self.regions, region))

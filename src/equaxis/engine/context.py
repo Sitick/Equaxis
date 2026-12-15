@@ -261,6 +261,8 @@ class UserFunction:
     body: Expression
     captured: Mapping[str, Binding] = field(repr=False)
     _unit_registry: UnitRegistry = field(default=SI_REGISTRY, repr=False, kw_only=True)
+    # Set by the evaluator when it owns the read-only lexical snapshot.
+    _snapshot_captures: bool = field(default=False, repr=False, compare=False, kw_only=True)
 
     def call_context(self, arguments: tuple[Value, ...]) -> EvaluationContext:
         return EvaluationContext(

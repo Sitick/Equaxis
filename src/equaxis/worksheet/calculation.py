@@ -17,12 +17,11 @@ from equaxis.engine.result_formatting import _format_unit_choice
 from equaxis.engine.sequence import ResultValue, _evaluate_statement
 from equaxis.engine.settings import BUDGET_MULTIPLIERS, DOCUMENT_OPERATIONS, CalculationSettings
 from equaxis.engine.validation import normalize_name
-from equaxis.math_editor.diagnostic_location import diagnostic_address
+from equaxis.math_editor.diagnostic_location import address_for_parsed
 from equaxis.math_editor.model import EditNode, Kind, to_ast
 from equaxis.units.registry import SI_REGISTRY, UnitRegistry
 
 from .model import Worksheet
-from .order import calculation_order
 from .plot import CurveSeries, PlotRegion
 from .plot_calculation import (
     MAX_PASS_PLOT_OPERATIONS, MAX_PASS_PLOT_POINTS, PLOT_TIMEOUT, PLOT_TIME_SECONDS,
@@ -173,6 +172,11 @@ class _RegionBudget(EvaluationBudget):
     def available(self) -> int:
         return min(self.remaining, self.total.remaining)
 
+    @property
+    def can_replay_operand(self) -> bool:
+        # Plot sampling checks a deadline at individual budget debits.
+        return self.check_time is None
+
     def require(self, span, cost):
         if self.check_time is not None:
             self.check_time()
@@ -210,11 +214,16 @@ def draft_target(region: MathRegion) -> str | None:
     return None
 
 
-def _address(region: MathRegion, diagnostic: Diagnostic | None, limits) -> tuple[int, ...] | None:
-    if diagnostic is None or diagnostic.span is None:
+def _address(region: MathRegion, diagnostic: Diagnostic, limits, node, parse_source) -> tuple[int, ...] | None:
+    if node is None or diagnostic.span is None:
         return None
     try:
-        return diagnostic_address(to_ast(region.tree, limits=limits), region.source, diagnostic.span, limits)
+        if region.structured_solvers:
+            tree = region.tree
+        else:
+            from equaxis.math_editor.model import from_ast
+            tree = from_ast(node if limits == DEFAULT_LIMITS else parse_source(region.source, limits=DEFAULT_LIMITS))
+        return address_for_parsed(to_ast(tree, limits=limits), node, diagnostic.span)
     except (EngineError, ValueError):
         return None
 
@@ -284,7 +293,7 @@ def evaluate_document(document: Worksheet, *, limits: EvaluationLimits = DEFAULT
                       pass_limits: PassLimits | None = None, clock=monotonic,
                       _context=None, _prefix=(), _prefix_cost=0, _after=None, _parse=parse, _plot_cache=None,
                       _math_replays=None, _observe=None, _prepared: PreparedExpressions | None = None) -> PassResult:
-    ordered = calculation_order(document.regions, document.row_height_mm)
+    ordered = document.ordered_calculation_regions
     pass_limits = document_pass_limits(document.calculation, pass_limits)
     if len(ordered) > pass_limits.max_regions:
         raise ValueError("Document exceeds the pass region limit")
@@ -399,7 +408,7 @@ def evaluate_document(document: Worksheet, *, limits: EvaluationLimits = DEFAULT
                 context.invalidate(target)
             diagnostic = error.diagnostic
             record = replace(record, phase=ResultPhase.ERROR, presentation=isolated_failure(diagnostic),
-                             address=_address(region, diagnostic, limits))
+                             address=_address(region, diagnostic, limits, node, _parse))
             if total.remaining <= 0:
                 aborted = PASS_BUDGET
         else:

@@ -92,7 +92,8 @@ def _make_pages(settings: PageSettings, bounds: list[tuple[str, PageRect]]) -> t
             members[PageIndex(row, column)].append((identifier, rect, crosses))
 
     pages = []
-    for index, regions in sorted(members.items()):
+    for index in sorted(members, key=lambda page: (page.column, page.row)):
+        regions = members[index]
         paper, printable = page_rect(settings, index), work_rect(settings, index)
         clipping = {}
         visible = False

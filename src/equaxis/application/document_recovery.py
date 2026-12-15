@@ -41,7 +41,10 @@ def _inspect(path: Path):
         return metadata, "Исходный файл недоступен для проверки", True
     if current is None:
         return metadata, "Исходный файл отсутствует", False
-    status = "Исходный файл изменён" if current != metadata.base else "Исходный файл соответствует сохранённой версии"
+    if current.digest is None:
+        return metadata, "Исходный файл недоступен для проверки", True
+    status = ("Исходный файл соответствует сохранённой версии" if current.same_content(metadata.base)
+              else "Исходный файл изменён")
     return metadata, status, True
 
 
@@ -61,7 +64,6 @@ class _Lease:
 class DocumentRecovery(QObject):
     def __init__(self, files):
         super().__init__(files)
-        self.files = files
         self.root = default_recovery_directory()
         self.lease: _Lease | None = None
         self.last = None
@@ -75,6 +77,10 @@ class DocumentRecovery(QObject):
             seconds = 60
         enabled = files.window.interface_settings.store.value(_ENABLED, True, type=bool)
         self.configure(enabled, seconds if type(seconds) is int and 10 <= seconds <= 600 else 60, persist=False)
+
+    @property
+    def files(self):
+        return self.parent()
 
     def configure(self, enabled: bool, seconds: int, *, persist: bool = True) -> None:
         if type(seconds) is not int or not 10 <= seconds <= 600:

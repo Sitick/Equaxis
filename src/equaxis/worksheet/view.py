@@ -1,11 +1,11 @@
 """Lightweight formula items; one shared editor is owned by the application."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from math import isclose
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QTransform, QKeySequence
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QRegion, QTransform, QKeySequence
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QToolTip, QWidget, QGraphicsProxyWidget
 
 from equaxis.engine import EngineError
@@ -15,7 +15,7 @@ from equaxis.math_editor.layout import LayoutBox, layout_editable, layout_result
 from equaxis.math_editor.model import solver_address
 from equaxis.math_editor.renderer import paint_layout, paint_diagnostic
 
-from .model import Worksheet
+from .model import Worksheet, takes_part_in_calculation
 from .regions import MathRegion
 from .plot import PlotRegion
 from .plot_item import VectorPlotItem
@@ -174,9 +174,11 @@ class FormulaItem(QGraphicsItem):
         visibility_changed = (self.result_box is not None) != visible_result
         if not relayout and record == previous and self.result_origin == origin and not visibility_changed:
             return
-        self.prepareGeometryChange()
+        layout_changed = relayout or visibility_changed or visible_result and record.presentation != previous.presentation
+        if layout_changed or self.result_origin != origin:
+            self.prepareGeometryChange()
         self.calculation = record
-        if relayout or record.presentation != previous.presentation or visibility_changed:
+        if layout_changed:
             self.result_box = (
                 layout_result(record.presentation, formula_font(), None if self.paper else self.view,
                               orientation=self.region.display.vector_orientation)
@@ -290,6 +292,7 @@ class WorksheetView(QGraphicsView):
         self.active_id: str | None = None
         self.selected_id: str | None = None
         self.selected_ids: tuple[str, ...] = ()
+        self._outlined_ids: set[str] = set()
         self.insertion: Position | None = None
         self.insertion_bypass = False
         self._press_point: QPointF | None = None
@@ -303,9 +306,13 @@ class WorksheetView(QGraphicsView):
         self.show_calculation_order = False
         self.order_numbers = {}
         self.applying_results = False
-        self._result_generation = 0
-        self._order_signature = None
-        self._document = document
+        self._result_timer = QTimer(self)
+        self._result_timer.setSingleShot(True)
+        self._result_timer.timeout.connect(self._apply_result_batch)
+        self._pending_results = None
+        self._keep_plot_preview = False
+        self._document = replace(document, regions=())
+        self._preview_ids: set[str] = set()
         self.page_overlay = PageOverlay(document.pages)
         self.grid = document.grid
         self.setAccessibleName("Расчётный лист")
@@ -362,58 +369,84 @@ class WorksheetView(QGraphicsView):
             self.grid = settings
             self.viewport().update()
 
-    def set_document(self, document: Worksheet, *, active_box: LayoutBox | None = None) -> None:
-        page_changed = document.pages != self._document.pages
-        self.page_overlay.set_pages(document.pages)
-        if page_changed:
+    def set_document(self, document: Worksheet) -> None:
+        previous, self._document = self._document, document
+        if document.pages != previous.pages:
+            self.page_overlay.set_pages(document.pages)
             self.viewport().update()
-        if page_changed and document.regions is self._document.regions:
-            self._document = document
-            self.set_grid(document.grid)
-            if self.show_calculation_order:
-                self._update_order()
-            return
-        self._document = document
-        identifiers = {r.id for r in document.regions}
-        for identifier in self.items_by_id.keys() - identifiers:
-            self._remove_region_item(identifier)
-        for index, region in enumerate(document.regions):
-            previous = self.items_by_id.get(region.id)
-            if previous is not None and type(previous.region) is not type(region):
-                self._remove_region_item(region.id)
-            if region.id in self.items_by_id:
-                item = self.items_by_id[region.id]
-                if item.region != region:
-                    damage = self._region_damage(item)
-                    item.set_region(region, active_box if region.id == self.active_id else None)
-                    self.viewport().update(damage.united(self._region_damage(item)))
+        self.set_grid(document.grid)
+        order_changed = document.row_height_mm != previous.row_height_mm
+        if document.regions is not previous.regions or self._preview_ids:
+            changes = None
+            if len(document.regions) == len(previous.regions) == len(self.items_by_id):
+                changes = []
+                for before, after in zip(previous.regions, document.regions, strict=True):
+                    if before is after:
+                        if after.id in self._preview_ids:
+                            changes.append((before, after))
+                    elif before.id != after.id or type(before) is not type(after):
+                        changes = None
+                        break
+                    else:
+                        changes.append((before, after))
+            if changes is None:
+                self._replace_items(document)
+                order_changed = True
             else:
-                if isinstance(region, PlotRegion):
+                for before, after in changes:
+                    self.update_region(after)
+                    order_changed |= (takes_part_in_calculation(before) != takes_part_in_calculation(after)
+                                      or takes_part_in_calculation(after) and before.position != after.position)
+            self._preview_ids.clear()
+        if self.show_calculation_order and order_changed:
+            self._update_order()
+
+    def _replace_items(self, document):
+        identifiers = {r.id for r in document.regions}
+        bulk = not self.items_by_id or not identifiers
+        formula_boxes = {}
+        for identifier in self.items_by_id.keys() - identifiers:
+            self._remove_region_item(identifier, paint=not bulk)
+        bounds = self.sceneRect()
+        for index, region in enumerate(document.regions):
+            item = self.items_by_id.get(region.id)
+            if item is not None and type(item.region) is not type(region):
+                self._remove_region_item(region.id, paint=not bulk)
+                item = None
+            if item is None:
+                if isinstance(region, MathRegion):
+                    key = (region.source, region.structured_solvers) if region.draft is None else None
+                    item = FormulaItem(region, self, formula_boxes.get(key))
+                    if key is not None and item.box is not None:
+                        formula_boxes[key] = item.box
+                elif isinstance(region, PlotRegion):
                     item = VectorPlotItem(region, self)
                 elif isinstance(region, ImageRegion):
                     item = ImageItem(region, self)
                 else:
-                    item_type = TextItem if isinstance(region, TextRegion) else FormulaItem
-                    item = item_type(region, self, active_box if region.id == self.active_id else None)
+                    item = TextItem(region, self)
                 self.items_by_id[region.id] = item
                 self.scene().addItem(item)
-                self.viewport().update(self._region_damage(item))
-            item.setZValue(index)
-        self.set_grid(document.grid)
-        bounds = self.scene().itemsBoundingRect().united(QRectF(0, 0, 210, 297)).adjusted(-100, -100, 100, 100)
+                bounds = bounds.united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100))
+                if not bulk:
+                    self.viewport().update(self._region_damage(item))
+            else:
+                self.update_region(region)
+            if item.zValue() != index:
+                item.setZValue(index)
         self._set_working_rect(self.sceneRect().united(bounds))
         self.ensure_working_area()
-        if self.show_calculation_order:
-            self._update_order()
+        if bulk:
+            self.viewport().update()
 
     def _region_damage(self, item):
         bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
         # Foreground status, order numbers and selection handles exceed the item bounds.
-        return bounds.adjusted(-24, -16, 10, 10)
+        return bounds.adjusted(-24, -16, 16, 12)
 
-    def _remove_region_item(self, identifier):
+    def _remove_region_item(self, identifier, *, paint=True):
         item = self.items_by_id.pop(identifier)
-        damage = self._region_damage(item)
+        damage = self._region_damage(item) if paint else None
         if isinstance(item, VectorPlotItem):
             if self._hovered_plot is item:
                 self._hovered_plot = None
@@ -423,18 +456,25 @@ class WorksheetView(QGraphicsView):
             item.dispose()
         self.scene().removeItem(item)
         self.page_overlay.forget(identifier)
-        self.viewport().update(damage)
+        if damage is not None:
+            self.viewport().update(damage)
 
     def release_plot_items(self):
-        self._result_generation += 1
+        self._result_timer.stop()
+        self._pending_results = None
         self.applying_results = False
         for identifier, item in tuple(self.items_by_id.items()):
             if isinstance(item, VectorPlotItem):
                 self._remove_region_item(identifier)
 
+    def release_document(self) -> None:
+        self.release_plot_items()
+        self.items_by_id.clear()
+        self.scene().clear()
+        self._document = Worksheet()
+
     def set_calculations(self, records: dict[str, RegionResult], *, keep_plot_preview=False) -> None:
-        self._result_generation += 1
-        generation = self._result_generation
+        self._result_timer.stop()
         pending = []
         for key, record in records.items():
             item = self.items_by_id.get(key)
@@ -442,27 +482,32 @@ class WorksheetView(QGraphicsView):
                                      isinstance(item, VectorPlotItem) and item.previewing and not keep_plot_preview):
                 pending.append((key, record))
         self.applying_results = bool(pending)
-        iterator = iter(pending)
+        self._pending_results = iter(pending)
+        self._keep_plot_preview = keep_plot_preview
+        self._apply_result_batch()
 
-        def apply_batch():
-            if generation != self._result_generation:
-                return
-            started = monotonic()
-            for key, record in iterator:
-                item = self.items_by_id.get(key)
-                if item is not None:
-                    damage = self._region_damage(item)
-                    if keep_plot_preview and isinstance(item, VectorPlotItem):
-                        item.set_calculation(record, keep_previous=True)
-                    else:
-                        item.set_calculation(record)
-                    self.viewport().update(damage.united(self._region_damage(item)))
-                if monotonic() - started >= 0.006:
-                    QTimer.singleShot(0, self, apply_batch)
+    def _apply_result_batch(self) -> None:
+        pending = self._pending_results
+        if pending is None:
+            return
+        started = monotonic()
+        for key, record in pending:
+            item = self.items_by_id.get(key)
+            if item is not None:
+                damage = self._region_damage(item)
+                if self._keep_plot_preview and isinstance(item, VectorPlotItem):
+                    item.set_calculation(record, keep_previous=True)
+                else:
+                    item.set_calculation(record)
+                if pending is not self._pending_results:
                     return
-            self.applying_results = False
-            self.results_applied.emit()
-        apply_batch()
+                self.viewport().update(damage.united(self._region_damage(item)))
+            if monotonic() - started >= 0.006:
+                self._result_timer.start(0)
+                return
+        self._pending_results = None
+        self.applying_results = False
+        self.results_applied.emit()
 
     def set_order_visible(self, visible: bool) -> None:
         self.show_calculation_order = visible
@@ -471,11 +516,12 @@ class WorksheetView(QGraphicsView):
         self.viewport().update()
 
     def _update_order(self) -> None:
-        signature = self._document.row_height_mm, tuple((r.id, r.position) for r in self._document.regions)
-        if signature != self._order_signature:
-            self._order_signature = signature
-            self.order_numbers = {r.id: i for i, r in enumerate(calculation_order(self._document.regions, self._document.row_height_mm), 1)}
-            self.viewport().update()
+        previous = self.order_numbers
+        self.order_numbers = {r.id: i for i, r in enumerate(
+            calculation_order(self._document.regions, self._document.row_height_mm), 1)}
+        for identifier in previous.keys() | self.order_numbers.keys():
+            if previous.get(identifier) != self.order_numbers.get(identifier) and identifier in self.items_by_id:
+                self.viewport().update(self._region_damage(self.items_by_id[identifier]))
 
     def set_context(self, selected: str | None, active: str | None, insertion: Position | None,
                     bypass: bool = False, *, selected_ids: tuple[str, ...] | None = None) -> None:
@@ -484,20 +530,45 @@ class WorksheetView(QGraphicsView):
             self.selected_id, self.active_id, self.insertion, self.selected_ids, self.insertion_bypass,
         ):
             return
+        new_outline = {active} if active is not None else set(selected_ids)
+        dirty = self._outlined_ids ^ new_outline
         if self.active_id != active:
+            dirty.update((self.active_id, active))
             previous = self.items_by_id.get(self.active_id)
             if isinstance(previous, FormulaItem) and previous.box is not None and previous.box.unit_aliases == "source":
                 self.update_region(previous.region, layout_editable(previous.region.tree, formula_font()))
+        damage = QRegion()
+        for identifier in dirty:
+            if (item := self.items_by_id.get(identifier)) is not None:
+                damage += self._region_damage(item)
+        if (self.insertion, self.insertion_bypass) != (insertion, bypass):
+            damage += self._insertion_damage(self.insertion, self.insertion_bypass)
+            damage += self._insertion_damage(insertion, bypass)
         self.selected_id, self.active_id, self.insertion = selected, active, insertion
         self.selected_ids = selected_ids
+        self._outlined_ids = new_outline
         self.insertion_bypass = bypass
-        self.viewport().update()
+        self.viewport().update(damage)
+
+    def _insertion_damage(self, insertion, bypass):
+        if insertion is None:
+            return QRect()
+        point = snap_position(insertion, self.grid, bypass=bypass)
+        center = self.mapFromScene(QPointF(point.x_mm, point.y_mm))
+        return QRect(center - QPoint(7, 7), center + QPoint(7, 7))
 
     def preview_positions(self, positions: dict[str, Position]) -> None:
+        damage = QRegion()
         for identifier, position in positions.items():
-            self.items_by_id[identifier].setPos(position.x_mm, position.y_mm)
+            item = self.items_by_id[identifier]
+            target = QPointF(position.x_mm, position.y_mm)
+            if item.pos() != target:
+                damage += self._region_damage(item)
+                item.setPos(target)
+                damage += self._region_damage(item)
+                self._preview_ids.add(identifier)
         self.ensure_working_area()
-        self.viewport().update()
+        self.viewport().update(damage)
 
     def reset_gesture(self) -> None:
         self._press_point = self._press_scene = None
@@ -507,22 +578,42 @@ class WorksheetView(QGraphicsView):
         pan, self._plot_pan = self._plot_pan, None
         if pan is not None:
             pan[0].commit_view_ranges()
-        self.rubber_band = None
+        self._set_rubber_band(None)
         self._collapse_on_release = False
         self.viewport().unsetCursor()
-        self.viewport().update()
 
-    def restore_positions(self) -> None:
-        for item in self.items_by_id.values():
-            item.setPos(item.region.position.x_mm, item.region.position.y_mm)
-        self.reset_gesture()
+    def _set_rubber_band(self, rect):
+        if self.rubber_band == rect:
+            return
+        damage = QRegion()
+        for band in (self.rubber_band, rect):
+            if band is not None:
+                pixels = self.viewportTransform().mapRect(band).toAlignedRect()
+                damage += QRegion(pixels.adjusted(-2, -2, 2, 2)) - QRegion(pixels.adjusted(2, 2, -2, -2))
+        self.rubber_band = rect
+        self.viewport().update(damage)
 
-    def update_region(self, region: MathRegion, box: LayoutBox) -> None:
+    def update_region(self, region, box: LayoutBox | None = None, *, text_document=None, preview=False) -> None:
         item = self.items_by_id[region.id]
+        position = QPointF(region.position.x_mm, region.position.y_mm)
+        if item.region == region and box is None and text_document is None and item.pos() == position:
+            return
         damage = self._region_damage(item)
-        item.set_region(region, box)
+        if preview:
+            self._preview_ids.add(region.id)
+        if text_document is not None:
+            if not item.adopt_document(region, text_document):
+                # The visible text proxy already schedules painting of the edited lines.
+                return
+        elif box is None and all(getattr(item.region, field.name) == getattr(region, field.name)
+                                 for field in fields(region) if field.name != "position"):
+            # A position-only edit preserves formula layout, text and plot presentation.
+            item.region = region
+            item.setPos(position)
+        else:
+            item.set_region(region, box)
         self._set_working_rect(self.sceneRect().united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100)))
-        self.viewport().update(damage.united(self._region_damage(item)))
+        self.viewport().update(QRegion(damage) + self._region_damage(item))
 
     def print_snapshot(self, document: Worksheet) -> Worksheet:
         plots = {key: item.print_region() for key, item in self.items_by_id.items() if isinstance(item, VectorPlotItem)}
@@ -848,15 +939,18 @@ class WorksheetView(QGraphicsView):
             radius = 5 / scale
             painter.drawLine(QLineF(point.x_mm - radius, point.y_mm, point.x_mm + radius, point.y_mm))
             painter.drawLine(QLineF(point.x_mm, point.y_mm - radius, point.x_mm, point.y_mm + radius))
-        for identifier in ((self.active_id,) if self.active_id else self.selected_ids):
-            if identifier not in self.items_by_id:
-                continue
+        # A marker just outside an item can intersect the exposed area on its own.
+        exposed = self.viewportTransform().mapRect(rect).toAlignedRect().adjusted(-16, -12, 24, 16)
+        visible = self.items(exposed)
+        if self._outlined_ids:
             if self.active_id is None:
                 pen.setStyle(Qt.PenStyle.DashLine)
                 painter.setPen(pen)
-            painter.drawRect(self.items_by_id[identifier].sceneBoundingRect().adjusted(-3 / scale, -3 / scale, 3 / scale, 3 / scale))
-            if isinstance(self.items_by_id[identifier], (TextItem, VectorPlotItem, ImageItem)):
-                painter.fillRect(self.resize_handle(self.items_by_id[identifier]),color)
+            for item in visible:
+                if isinstance(item, (FormulaItem, TextItem, VectorPlotItem, ImageItem)) and item.region.id in self._outlined_ids:
+                    painter.drawRect(item.sceneBoundingRect().adjusted(-3 / scale, -3 / scale, 3 / scale, 3 / scale))
+                    if not isinstance(item, FormulaItem):
+                        painter.fillRect(self.resize_handle(item), color)
         if self.rubber_band is not None:
             pen.setStyle(Qt.PenStyle.DashLine)
             painter.setPen(pen)
@@ -864,7 +958,6 @@ class WorksheetView(QGraphicsView):
         pen.setColor(QColor("#c88a25"))
         pen.setWidthF(3)
         painter.setPen(pen)
-        visible = self.items(self.viewport().rect())
         self.page_overlay.paint_warnings(painter, (item for item in visible if isinstance(item, (FormulaItem, TextItem, VectorPlotItem, ImageItem))),
                                          self.palette(), scale)
         for item in visible:
@@ -1006,7 +1099,7 @@ class WorksheetView(QGraphicsView):
             delta = current - self._press_scene
             self.move_previewed.emit(delta.x(), delta.y(), bool(modifiers & Qt.KeyboardModifier.AltModifier))
             return
-        self.rubber_band = QRectF(self._press_scene, current).normalized()
+        self._set_rubber_band(QRectF(self._press_scene, current).normalized())
         contained = current.x() >= self._press_scene.x()
         found = []
         for item in self.scene().items(self.rubber_band):
@@ -1015,7 +1108,6 @@ class WorksheetView(QGraphicsView):
                 if self.rubber_band.contains(bounds) if contained else self.rubber_band.intersects(bounds):
                     found.append(item.region.id)
         self.marquee_previewed.emit(found)
-        self.viewport().update()
 
     def focusOutEvent(self, event) -> None:
         if self._gesture is not None:

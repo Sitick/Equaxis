@@ -75,6 +75,12 @@ def diagnostic_address(
         parsed = parse(source, limits=limits)
     except EngineError:
         return None
+    return address_for_parsed(converted, parsed, span)
+
+
+def address_for_parsed(converted: ConversionResult, parsed: Statement, span: Span) -> Address | None:
+    if converted.statement is None:
+        return None
     pending = [(converted.statement, parsed)]
     matches = []
     units = []

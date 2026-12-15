@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "equaxis"
-version = "0.11.1"
+version = "0.12.1"
 description = "Engineering worksheet with a native mathematics editor"
 license = "LicenseRef-Equaxis-GPL-3.0-only-with-MSVC-Runtime-Exception"
 license-files = ["LICENSE", "LICENSE-EXCEPTION.txt"]

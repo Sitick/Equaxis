@@ -21,10 +21,11 @@ def spatial_order(regions, row_height_mm: float = DEFAULT_ROW_HEIGHT_MM):
     with localcontext() as context:
         context.prec = 50
         height = Decimal(str(row_height_mm))
+        half_height = height / 2
 
         def key(region: Region):
             point = region.position
-            row = ((Decimal(str(point.y_mm)) + height / 2) / height).to_integral_value(rounding=ROUND_FLOOR)
+            row = ((Decimal(str(point.y_mm)) + half_height) / height).to_integral_value(rounding=ROUND_FLOOR)
             return int(row), point.x_mm, point.y_mm, region.id
 
         return tuple(sorted(regions, key=key))

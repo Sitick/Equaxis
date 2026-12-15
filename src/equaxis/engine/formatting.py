@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from decimal import Decimal
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import sympy as sp
 from mpmath.libmp import prec_to_dps
@@ -316,33 +316,48 @@ def _format_quantity_matrix(
 def format_matrix(
     value: MatrixValue, settings: DisplaySettings, limits: EvaluationLimits,
 ) -> tuple[str, tuple[str, ...]]:
+    cells = _matrix_cells(value, settings, limits)
+    separator = "; " if settings.decimal_separator == "," else ", "
+    return matrix_text(value.cols, cells, separator), cells
+
+
+def _matrix_cells(value: MatrixValue, settings: DisplaySettings, limits: EvaluationLimits) -> tuple[str, ...]:
     try:
-        return _format_matrix(value, settings, limits)
+        return _format_matrix_cells(value, settings, limits)
     except (ArithmeticError, ValueError, TypeError, RecursionError) as error:
         raise EngineError(Diagnostic("numeric_error", str(error))) from error
 
 
-def _format_matrix(
+def _format_matrix_cells(
     value: MatrixValue, settings: DisplaySettings, limits: EvaluationLimits,
-) -> tuple[str, tuple[str, ...]]:
+) -> tuple[str, ...]:
     check_matrix_size(value.rows, value.cols, limits)
-    separator = "; " if settings.decimal_separator == "," else ", "
-    length = 2 + len(separator) * (value.rows * value.cols - 1)
+    length = 2 + 2 * (value.rows * value.cols - 1)
     if not value.is_vector:
         length += 2 * value.rows
     check_output_length(length, limits.max_output_length)
     cells = []
-    for index, element in enumerate(value.matrix):
-        text = "undefined" if index in value.undefined_indices else _value_parts(
-            element, value.cell_digits(index), value.settings, settings, limits,
-        ).text
+    plain_integers = settings.trim_zeros and settings.number_format in ("auto", "fixed")
+    # Immutable dense matrices store the checked elements in row-major order in their arguments.
+    for index, element in enumerate(value.matrix.args[2]):
+        digits = value.cell_digits(index)
+        if index in value.undefined_indices:
+            text = "undefined"
+        elif plain_integers and digits is None and isinstance(element, sp.Integer) and abs(integer := int(element)) < 10**6:
+            # The ordinary fixed formatter prints these integers exactly and trims all fractional zeros.
+            check_number(element, limits)
+            check_precision(settings.decimal_places, limits)
+            check_decimal_scale(abs(integer), settings.decimal_places, limits)
+            text = str(integer)
+        else:
+            text = _value_parts(element, digits, value.settings, settings, limits).text
         length += len(text)
         check_output_length(length, limits.max_output_length)
         cells.append(text)
-    return matrix_text(value.cols, cells, separator), tuple(cells)
+    return tuple(cells)
 
 
-def matrix_text(cols: int, cells: list[str], separator: str) -> str:
+def matrix_text(cols: int, cells: Sequence[str], separator: str) -> str:
     if cols == 1:
         return "[" + separator.join(cells) + "]"
     rows = (

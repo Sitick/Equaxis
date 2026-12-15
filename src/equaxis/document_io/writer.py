@@ -9,7 +9,11 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
-from ruamel.yaml.representer import SafeRepresenter
+from ruamel.yaml.events import (
+    DocumentEndEvent, DocumentStartEvent, MappingEndEvent, MappingStartEvent, ScalarEvent,
+    SequenceEndEvent, SequenceStartEvent, StreamEndEvent, StreamStartEvent,
+)
+from ruamel.yaml.tag import Tag
 
 from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.worksheet import MathRegion, TextRegion, Worksheet
@@ -26,18 +30,7 @@ from .revision import FileRevision
 from .schema import _DISPLAY, _REGION_DISPLAY, _TEXT_STYLE, restore_worksheet, validate_schema
 
 
-class _Quoted(str):
-    pass
-
-
-class _Representer(SafeRepresenter):
-    def ignore_aliases(self, data):
-        return True
-
-
-_Representer.add_representer(
-    _Quoted, lambda self, value: self.represent_scalar("tag:yaml.org,2002:str", value, style='"'),
-)
+_TAGS = {kind: Tag(suffix=f"tag:yaml.org,2002:{kind}") for kind in ("str", "null", "bool", "int", "float", "map", "seq")}
 
 
 class _Output(BytesIO):
@@ -190,24 +183,49 @@ def _checked_projection(worksheet: Worksheet) -> Node:
     return projection
 
 
-def _yaml_values(node: Node):
+def _yaml_events(node: Node):
+    """Feed the existing emitter directly from the validated projection."""
     value = node.value
     if isinstance(value, dict):
-        return {key: _yaml_values(child) for key, child in value.items()}
-    if isinstance(value, list):
-        return [_yaml_values(child) for child in value]
-    if isinstance(value, str):
-        return _Quoted(value)
-    return value
+        yield MappingStartEvent(None, _TAGS["map"], True, flow_style=False)
+        for key, child in value.items():
+            # Projection keys are fixed names from the file schema.
+            yield ScalarEvent(None, _TAGS["str"], (True, True, True), key)
+            yield from _yaml_events(child)
+        yield MappingEndEvent()
+    elif isinstance(value, list):
+        yield SequenceStartEvent(None, _TAGS["seq"], True, flow_style=False)
+        for child in value:
+            yield from _yaml_events(child)
+        yield SequenceEndEvent()
+    elif isinstance(value, str):
+        yield ScalarEvent(None, _TAGS["str"], (False, True, True), value, style='"')
+    else:
+        if value is None:
+            kind, text = "null", "null"
+        elif type(value) is bool:
+            kind, text = "bool", "true" if value else "false"
+        elif type(value) is int:
+            kind, text = "int", str(value)
+        elif type(value) is float:
+            kind, text = "float", repr(value)
+        else:
+            raise ValueError("Неподдерживаемое скалярное значение YAML")
+        yield ScalarEvent(None, _TAGS[kind], (True, False, True), text)
+
+
+def _yaml_document(projection: Node):
+    yield StreamStartEvent(encoding="utf-8")
+    yield DocumentStartEvent()
+    yield from _yaml_events(projection)
+    yield DocumentEndEvent()
+    yield StreamEndEvent()
 
 
 def dump_bytes(worksheet: Worksheet) -> bytes:
     """Encode the persistent fields to UTF-8 without a BOM."""
-    data = _yaml_values(_checked_projection(worksheet))
+    projection = _checked_projection(worksheet)
     yaml = YAML(typ="safe", pure=True)
-    yaml.Representer = _Representer
-    yaml.sort_base_mapping_type_on_output = False
-    yaml.default_flow_style = False
     yaml.allow_unicode = True
     yaml.line_break = "\n"
     # Folding a double-quoted value is unnecessary and makes formulas harder to read.
@@ -215,7 +233,7 @@ def dump_bytes(worksheet: Worksheet) -> bytes:
     try:
         with _Output() as stream:
             yaml.encoding = "utf-8"
-            yaml.dump(data, stream)
+            yaml.emit(_yaml_document(projection), stream)
             return stream.getvalue()
     except DocumentError:
         raise
@@ -232,11 +250,19 @@ def save_file(worksheet: Worksheet, path: str | Path) -> None:
     atomic_write(dump_bytes(worksheet), Path(path))
 
 
-def save_file_versioned(worksheet: Worksheet, path: Path, expected: FileRevision | None) -> FileRevision:
+def save_file_versioned(worksheet: Worksheet, path: Path, expected: FileRevision | None, *,
+                        overwrite_unverified: bool = False) -> FileRevision:
     """Check the previous revision immediately before replacing the destination."""
     def guard() -> None:
-        if file_revision(path) != expected:
-            raise DocumentError(Code.FILE_CHANGED, "Файл изменён, заменён или удалён другой программой")
+        current = file_revision(path)
+        if current is None:
+            if expected is None:
+                return
+        elif current.same_content(expected) or (
+            overwrite_unverified and current.digest is None and current == expected
+        ):
+            return
+        raise DocumentError(Code.FILE_CHANGED, "Файл изменён, заменён или удалён другой программой")
 
     data = dump_bytes(worksheet)
     atomic_write(data, path, before_replace=guard)

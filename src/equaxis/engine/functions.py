@@ -235,6 +235,7 @@ AUTO_ELEMENTWISE = frozenset({
     "sin", "cos", "tan", "cot", "asin", "acos", "atan", "atan2", "acot",
     "sinh", "cosh", "tanh", "coth", "asinh", "acosh", "atanh", "acoth",
     "sqrt", "root", "exp", "ln", "log", "log10", "log2",
+    "erf", "erfc", "erfi",
     "round", "floor", "ceil", "trunc", "abs", "sign", "re", "im",
 })
 EXPLICIT_ELEMENTWISE = AUTO_ELEMENTWISE | {"mod", "factorial", "binomial", "arg", "conjugate", "complex"}
@@ -243,6 +244,7 @@ SYMBOLIC_FUNCTIONS = frozenset({
     "sin", "cos", "tan", "cot", "asin", "acos", "atan", "atan2", "acot",
     "sinh", "cosh", "tanh", "coth", "asinh", "acosh", "atanh", "acoth",
     "sqrt", "root", "exp", "ln", "log", "log10", "log2",
+    "erf", "erfc", "erfi",
     "abs", "re", "im", "arg", "conjugate", "complex",
 })
 
@@ -268,6 +270,9 @@ FUNCTIONS = MappingProxyType({
     "sqrt": BuiltinFunction(sp.sqrt),
     "root": BuiltinFunction(_root, 2, 2, _root_arguments),
     "exp": BuiltinFunction(sp.exp),
+    "erf": BuiltinFunction(sp.erf),
+    "erfc": BuiltinFunction(sp.erfc),
+    "erfi": BuiltinFunction(sp.erfi),
     "ln": BuiltinFunction(sp.log),
     "log": BuiltinFunction(_log10),
     "log10": BuiltinFunction(_log10),

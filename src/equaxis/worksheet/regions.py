@@ -144,10 +144,13 @@ class MathRegion:
 
     @cached_property
     def mathematical_source(self) -> str:
+        return self._mathematical_source(lambda _: self.statement)
+
+    def _mathematical_source(self, parse_source) -> str:
         if self.draft is not None or ':=' not in self.source:
             return self.source
         try:
-            node = self.statement
+            node = parse_source(self.source)
             binding = node.expression if isinstance(node, NumericResult) else node
             if isinstance(binding, (Assignment, IndexAssignment)):
                 return serialize(binding)

@@ -125,12 +125,9 @@ class WorksheetSession:
 
     def select_many(self, identifiers, *, additive: bool = False) -> None:
         wanted = set(identifiers)
-        valid = {r.id for r in self.document.regions}
-        if not wanted <= valid:
-            raise KeyError(next(iter(wanted - valid)))
         if additive:
             wanted.update(self.selected_ids)
-        self.selected_ids = tuple(r.id for r in self.document.regions if r.id in wanted)
+        self.selected_ids = tuple(r.id for r in self.document.regions_in_storage_order(wanted))
         self.insertion = None
         self._selection_mode()
 
@@ -271,9 +268,12 @@ class WorksheetSession:
         return region
 
     def update_text(self, region: TextRegion) -> bool:
-        if region.id != self.active_id or not isinstance(self.document.region(region.id),TextRegion):
+        if region.id != self.active_id:
             raise ValueError('Нет активного текста')
-        if region == self.document.region(region.id):
+        previous = self.document.region(region.id)
+        if not isinstance(previous, TextRegion):
+            raise ValueError('Нет активного текста')
+        if region == previous:
             return False
         self.document = self.document.replace_region(region)
         return True
@@ -284,12 +284,14 @@ class WorksheetSession:
     def change_text_regions(self, identifiers, **fields):
         self.finish()
         identifiers = frozenset(identifiers)
-        for identifier in identifiers:
-            if not isinstance(self.document.region(identifier),TextRegion):
+        selected = self.document.regions_in_storage_order(identifiers)
+        for region in selected:
+            if not isinstance(region, TextRegion):
                 raise ValueError('Ожидается текстовая область')
+        if not selected:
+            return
         before = self.document.regions
-        regions = tuple(replace(region,**fields) if region.id in identifiers else region for region in before)
-        self.document = replace(self.document,regions=regions)
+        self.document = self.document.replace_regions(tuple(replace(region, **fields) for region in selected))
         self._record(before,'Оформить текстовую область')
 
     def change_plot(self, region: PlotRegion) -> None:
@@ -336,26 +338,35 @@ class WorksheetSession:
             self._resize_preview = replace(region, width_mm=width)
         return self._resize_preview
 
-    def commit_width(self):
+    def commit_width(self) -> Region | None:
         if self.mode == Interaction.RESIZING:
             before = self.document.regions
-            self.document = self.document.replace_region(self._resize_preview)
+            region = self._resize_preview
+            self.document = self.document.replace_region(region)
             label = {
                 "plot": "Изменить размер графика", "image": "Изменить размер изображения",
                 "text": "Изменить ширину текста",
-            }[self._resize_preview.kind]
+            }[region.kind]
             self._record(before, label)
             self._resize_region = self._resize_preview = None
             self._selection_mode()
+            return region
+        return None
 
     def update(self, state: EditorState) -> bool:
         if self.active_id is None:
             raise ValueError("No active mathematical region")
-        region = self.document.region(self.active_id)
+        previous = self.states[self.active_id]
         self.states[self.active_id] = state
+        if state.tree is previous.tree:
+            return False
+        region = self.document.region(self.active_id)
         if state.tree == region.tree:
             return False
-        self.document = self.document.replace_region(region.with_tree(state.tree))
+        edited = region.with_tree(state.tree)
+        if edited == region:
+            return False
+        self.document = self.document.replace_region(edited)
         return True
 
     def cancel(self) -> None:
@@ -390,8 +401,7 @@ class WorksheetSession:
             raise ValueError("Select document regions before moving")
         self._gesture_selection = self.selected_ids
         self._gesture_insertion = self.insertion
-        selected = set(self.selected_ids)
-        self._move_regions = tuple(r for r in self.document.regions if r.id in selected)
+        self._move_regions = self.document.regions_in_storage_order(self.selected_ids)
         self.move_positions = {r.id: r.position for r in self._move_regions}
         self.mode = Interaction.MOVING
 
@@ -408,9 +418,10 @@ class WorksheetSession:
         if self.mode != Interaction.MOVING:
             return
         before = self.document.regions
-        if any(r.position != self.move_positions[r.id] for r in self._move_regions):
-            self.document = replace(self.document, regions=tuple(
-                replace(r, position=self.move_positions[r.id]) if r.id in self.move_positions else r for r in before))
+        moved = tuple(replace(r, position=self.move_positions[r.id]) for r in self._move_regions
+                      if r.position != self.move_positions[r.id])
+        if moved:
+            self.document = self.document.replace_regions(moved)
         self._move_regions = ()
         self.move_positions = {}
         self._selection_mode()

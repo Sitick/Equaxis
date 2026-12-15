@@ -47,13 +47,12 @@ from equaxis.worksheet.view import MM_PER_UNIT, FormulaItem, VectorPlotItem, Wor
 from equaxis.worksheet.settings import MAX_COORDINATE_MM, DEFAULT_DEBOUNCE_MS
 
 from .actions import MathActions
-from .constants_panel import constants_panel
+from .constants_panel import ConstantsPanel
 from .settings import (
     InterfaceSettings, LAYOUT_VERSION, ensure_accessible, theme_palette,
     user_display_defaults, save_user_display_defaults, user_text_defaults, save_user_text_defaults,
 )
-from .help_content import CHANGELOG, FUNCTIONS, SHORTCUTS
-from .help_window import show_about, show_examples, show_help, update_help_theme
+from .help_content import CHANGELOG, FUNCTIONS, HOME, SHORTCUTS
 from .toolbars import action_grid, configure_action_menu, dock, toolbar
 from .worksheet_controls import WorksheetControls
 from .greek_panel import greek_panel
@@ -74,7 +73,6 @@ from equaxis.worksheet.text_editor import TextEditor
 from .text_controls import TextControls, TextDefaultsDialog
 from .page_dialog import PageDialog
 from .source_dialog import SourceDialog
-from .plot_dialog import LegacyPlotDialog, PlotDialog
 from .document_files import DocumentFiles
 
 
@@ -114,7 +112,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         # The Windows native dark style can ignore a light palette for menu/button text.
         # Fusion honours both application themes while retaining the native Qt platform.
-        QApplication.setStyle("Fusion")
+        if QApplication.style().name() != "fusion":
+            QApplication.setStyle("Fusion")
         self.setWindowTitle("Equaxis[*]")
         self.resize(1180, 820)
         self.setDockOptions(self.DockOption.AllowTabbedDocks | self.DockOption.AllowNestedDocks)
@@ -134,6 +133,7 @@ class MainWindow(QMainWindow):
                                    grid=replace(document.grid, step_mm=source_document.grid.step_mm))
         self.session = WorksheetSession(document, debounce_ms=debounce_ms)
         self._document_windows = []
+        self._closing = False
         self.recent_result_units: tuple[str, ...] = ()
         self.router = CommandRouter()
         self._loading_editor = False
@@ -165,7 +165,7 @@ class MainWindow(QMainWindow):
         self.text_editor.redoAvailable.connect(self._sync_history_actions)
         self.calculation = WorksheetCalculation(self.document, self, debounce_ms=debounce_ms, acceleration_allowed=
             self.interface_settings.store.value(_ACCELERATION_SETTING, True, type=bool))
-        self.math = MathActions(self, self.router, self._focus_editor, self._ensure_editor)
+        self.math = MathActions(self, self.router)
         self.menus = {name: self.menuBar().addMenu(name) for name in (
             "Файл", "Правка", "Вставка", "Вычисления", "Вид", "Настройки", "Справка",
         )}
@@ -216,7 +216,6 @@ class MainWindow(QMainWindow):
         self.calculation.changed.connect(self._calculation_changed)
         self.view.results_applied.connect(self._calculation_status_changed)
         self.view.results_applied.connect(self._prune_plot_pins, Qt.ConnectionType.QueuedConnection)
-        self.document_changed.connect(lambda change: self.calculation.synchronize(self.document))
         self._default_state = self.saveState(LAYOUT_VERSION)
         self._default_geometry = self.saveGeometry()
         valid, theme = self.interface_settings.restore(self)
@@ -229,7 +228,10 @@ class MainWindow(QMainWindow):
             if valid else "Настройки интерфейса повреждены или несовместимы: восстановлено стандартное расположение.")
         ensure_accessible(self)
         QApplication.instance().installEventFilter(self)
-        QTimer.singleShot(0, self._after_restore)
+        self._restore_timer = QTimer(self)
+        self._restore_timer.setSingleShot(True)
+        self._restore_timer.timeout.connect(self._after_restore)
+        self._restore_timer.start(0)
         enabled = (self.interface_settings.store.value('application/calculation/automatic', True, type=bool)
                    if automatic is None else automatic)
         self.automatic_action.setChecked(enabled)
@@ -237,6 +239,8 @@ class MainWindow(QMainWindow):
         self.files.title_changed()
 
     def _after_restore(self) -> None:
+        if self._closing:
+            return
         ensure_accessible(self)
         self.view.home()
 
@@ -362,13 +366,28 @@ class MainWindow(QMainWindow):
         self.order_action.setCheckable(True)
         self.menus["Вид"].addAction(self.order_action)
         self.menus["Справка"].addActions([
-            self._action("help", "Руководство пользователя", lambda: show_help(self), "F1"),
-            self._action("help_functions", "Математические функции", lambda: show_help(self, FUNCTIONS)),
-            self._action("help_shortcuts", "Горячие клавиши", lambda: show_help(self, SHORTCUTS)),
-            self._action("help_examples", "Примеры расчётов…", lambda: show_examples(self)),
-            self._action("help_changelog", "История изменений", lambda: show_help(self, CHANGELOG)),
-            self._action("about", "О программе", lambda: show_about(self)),
+            self._action("help", "Руководство пользователя", lambda: self._show_help(), "F1"),
+            self._action("help_functions", "Математические функции", lambda: self._show_help(FUNCTIONS)),
+            self._action("help_shortcuts", "Горячие клавиши", lambda: self._show_help(SHORTCUTS)),
+            self._action("help_examples", "Примеры расчётов…", self._show_examples),
+            self._action("help_changelog", "История изменений", lambda: self._show_help(CHANGELOG)),
+            self._action("about", "О программе", self._show_about),
         ])
+
+    def _show_help(self, key: str = HOME) -> None:
+        from .help_window import show_help
+
+        show_help(self, key)
+
+    def _show_examples(self) -> None:
+        from .help_window import show_examples
+
+        show_examples(self)
+
+    def _show_about(self) -> None:
+        from .help_window import show_about
+
+        show_about(self)
 
     def _build_panels(self) -> None:
         groups = {
@@ -440,15 +459,19 @@ class MainWindow(QMainWindow):
         self._unit_fixed_actions=units[len(self.favorite_actions):]
         self.docks["units"] = dock(self, "units", "Физические единицы", action_grid(units))
         self._unit_menu.addActions(units)
-        self.docks["constants"] = dock(self, "constants", "Константы", constants_panel(
+        constants = ConstantsPanel(
             self.math, self.editor.insert_constant, insert_menu.addMenu("Константы"),
-        ))
-        self.tabifyDockWidget(self.docks["units"], self.docks["constants"])
+        )
+        constants_dock = self.docks["constants"] = dock(self, "constants", "Константы", constants)
+        self.tabifyDockWidget(self.docks["units"], constants_dock)
         greek_menu = insert_menu.addMenu("Греческий алфавит")
         self.docks["greek"] = dock(self, "greek", "Греческий алфавит",
                                    greek_panel(self.math, self._text_committed, greek_menu))
         self.tabifyDockWidget(self.docks["units"], self.docks["greek"])
         self.docks["units"].raise_()
+        constants_dock.visibilityChanged.connect(constants.populate)
+        constants_dock.topLevelChanged.connect(lambda floating: constants.populate(
+            floating and constants_dock.isVisible()))
         self.resizeDocks([self.docks["units"]], [330], Qt.Orientation.Horizontal)
         view_menu = self.menus["Вид"]
         for panel in (*self.toolbars.values(), *self.docks.values()):
@@ -858,7 +881,10 @@ class MainWindow(QMainWindow):
         self.theme = theme
         palette = theme_palette(theme)
         self.setPalette(palette)
-        update_help_theme(self, palette)
+        if getattr(QApplication.instance(), "equaxis_help", None) is not None:
+            from .help_window import update_help_theme
+
+            update_help_theme(self, palette)
         if hasattr(self,'text_editor'):
             self.text_editor.setPalette(palette)
         for panel in self.docks.values():
@@ -986,10 +1012,11 @@ class MainWindow(QMainWindow):
         self.calculation.replace_document(self.document)
         self._sync_context()
 
-    def _refresh_document(self) -> None:
+    def _refresh_document(self, *, sync_calculation: bool = True) -> None:
         self.view.set_document(self.document)
         self.navigation.sync_grid()
-        self.calculation.synchronize(self.document)
+        if sync_calculation:
+            self.calculation.synchronize(self.document)
         self._sync_context()
         self._notify_change()
 
@@ -1114,7 +1141,6 @@ class MainWindow(QMainWindow):
         region = self.session.create_text()
         self.view.set_document(self.document)
         self.text_editor.load_region(region,self.view.items_by_id[region.id].doc)
-        self.calculation.synchronize(self.document)
         self._sync_context()
         self._focus_editor()
 
@@ -1146,6 +1172,8 @@ class MainWindow(QMainWindow):
         self.view.setFocus()
 
     def _plot_parameters(self, region):
+        from .plot_dialog import LegacyPlotDialog, PlotDialog
+
         dialog_type = PlotDialog if isinstance(region.series, NamedSeries) else LegacyPlotDialog
         dialog = dialog_type(self, region)
         try:
@@ -1157,13 +1185,8 @@ class MainWindow(QMainWindow):
         if not self.editing_text or region.id != self.active_region_id:
             return
         self.session.update_text(region)
-        item = self.view.items_by_id[region.id]
-        item.adopt_document(region,self.text_editor.document())
-        self.view._set_working_rect(self.view.sceneRect().united(item.sceneBoundingRect().adjusted(-100,-100,100,100)))
-        self.view.viewport().update()
-        self._position_editor()
-        self.calculation.synchronize(self.document)
-        self._sync_context()
+        self.view.update_region(region, text_document=self.text_editor.document(), preview=True)
+        self.setWindowModified(self.session.is_modified)
         self._text_cursor_moved()
 
     def _text_cursor_moved(self):
@@ -1181,12 +1204,11 @@ class MainWindow(QMainWindow):
             snap = self.view.page_overlay.options.snap_active
             tolerance = display_to_mm(MARGIN_SNAP_PIXELS, self.view.zoom) if snap else 0
             region = self.session.preview_size(width, height, bypass, pages=self.document.pages, margin_tolerance=tolerance)
-            self.view.items_by_id[region.id].set_region(region)
-            self.view.viewport().update()
+            self.view.update_region(region, preview=True)
 
     def _commit_region_resize(self):
-        self.session.commit_width()
-        self._refresh_document()
+        region = self.session.commit_width()
+        self._refresh_document(sync_calculation=isinstance(region, PlotRegion))
 
     def _text_defaults(self):
         dialog = TextDefaultsDialog(self,self.document.text_defaults)
@@ -1196,7 +1218,7 @@ class MainWindow(QMainWindow):
 
     def set_text_defaults(self, style: TextStyle) -> None:
         self.session.set_settings("Изменить общий стиль текста", text_defaults=style)
-        self._refresh_document()
+        self._refresh_document(sync_calculation=False)
 
     def _application_settings(self) -> None:
         store = self.interface_settings.store
@@ -1211,7 +1233,7 @@ class MainWindow(QMainWindow):
         self.finish_editing()
         identifiers = tuple(key for key in self.session.selected_ids if isinstance(self.document.region(key),TextRegion))
         self.session.change_text_regions(identifiers,background=color)
-        self._refresh_document()
+        self._refresh_document(sync_calculation=False)
         self.view.setFocus()
 
     def _text_background(self):
@@ -1226,13 +1248,14 @@ class MainWindow(QMainWindow):
     def _whole_text_style(self):
         self.finish_editing()
         before = self.document.regions
-        selected = set(self.session.selected_ids)
-        regions = tuple(replace(r,style=self.document.text_defaults,
-            paragraphs=tuple(replace(p,runs=tuple(TextRun(run.text) for run in p.runs)) for p in r.paragraphs))
-            if r.id in selected and isinstance(r,TextRegion) else r for r in before)
-        self.document = replace(self.document,regions=regions)
-        self.session._record(before,'Применить общий стиль текста')
-        self._refresh_document()
+        selected = self.document.regions_in_storage_order(self.session.selected_ids)
+        regions = tuple(replace(region, style=self.document.text_defaults, paragraphs=tuple(
+            replace(paragraph, runs=tuple(TextRun(run.text) for run in paragraph.runs))
+            for paragraph in region.paragraphs)) for region in selected if isinstance(region, TextRegion))
+        if regions:
+            self.document = self.document.replace_regions(regions)
+            self.session._record(before, 'Применить общий стиль текста')
+        self._refresh_document(sync_calculation=False)
 
     def _text_committed(self, text: str) -> None:
         if self._ensure_editor():
@@ -1284,14 +1307,15 @@ class MainWindow(QMainWindow):
             return
         changed = self.session.update(state)
         item = self.view.items_by_id[self.active_region_id]
+        region = self.document.region(self.active_region_id) if changed else item.region
         if changed or item.box is not self.editor.box:
-            self.view.update_region(self.document.region(self.active_region_id), self.editor.box)
+            self.view.update_region(region, self.editor.box, preview=True)
+            self._position_editor()
         if changed:
             self.calculation.synchronize(self.document)
-        self.setWindowModified(self.session.is_modified)
-        self._position_editor()
+            self.setWindowModified(self.session.is_modified)
         line = self.editor._positions().line(state.cursor)
-        position = self.document.region(self.active_region_id).position
+        position = region.position
         rect = QRectF(line.p1() * MM_PER_UNIT + QPointF(position.x_mm, position.y_mm),
                       line.p2() * MM_PER_UNIT + QPointF(position.x_mm, position.y_mm)).normalized()
         if not self._pasting:
@@ -1300,7 +1324,8 @@ class MainWindow(QMainWindow):
     def finish_editing(self) -> None:
         if self.active_region_id is None:
             return
-        if self.editing_text:
+        was_text = self.editing_text
+        if was_text:
             self.session.update_text(self.text_editor.region)
         else:
             self.editor.finish_input()
@@ -1310,14 +1335,20 @@ class MainWindow(QMainWindow):
                 # The serializer can introduce groups around nested expressions.
                 self.view.update_region(region, layout_editable(region.tree, formula_font()))
         change = self.session.finish()
-        self._hide_editor()
         self.view.set_document(self.document)
+        self._hide_editor()
+        if not was_text:
+            self.calculation.synchronize(self.document)
         self._sync_context()
         if change is not None:
             self.edit_finished.emit(change)
         self._notify_change()
 
     def _hide_editor(self) -> None:
+        # Restore scene painting before hiding either editor overlay.
+        session = self.session
+        self.view.set_context(session.selected_id, session.active_id, session.insertion, session.bypass_snap,
+                              selected_ids=session.selected_ids)
         self.router.active = None
         self.editor.clear_history()
         self.editor.setEnabled(False)
@@ -1332,10 +1363,12 @@ class MainWindow(QMainWindow):
         self.view.setFocus()
 
     def cancel_editing(self) -> None:
+        was_text = self.editing_text
         self.session.cancel()
-        self._hide_editor()
         self.view.set_document(self.document)
-        self.calculation.synchronize(self.document)
+        self._hide_editor()
+        if not was_text:
+            self.calculation.synchronize(self.document)
         self._sync_context()
         self._notify_change()
 
@@ -1414,8 +1447,8 @@ class MainWindow(QMainWindow):
     def _cancel_gesture(self) -> None:
         if self.session.context == CommandContext.GESTURE:
             self.session.cancel_gesture()
-            self.view.restore_positions()
             self.view.set_document(self.document)
+            self.view.reset_gesture()
             self._sync_context()
             self._notify_change()
 
@@ -1579,7 +1612,7 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
         self.activateWindow()
         self._focus_editor()
-        QTimer.singleShot(0, self._focus_editor)
+        QTimer.singleShot(0, self, self._focus_editor)
 
     def _result_identifier(self):
         return self.active_region_id or (self.session.selected_ids[0] if len(self.session.selected_ids) == 1 else None)
@@ -1679,7 +1712,7 @@ class MainWindow(QMainWindow):
     def recalculate(self):
         if self.session.context == CommandContext.GESTURE:
             return
-        if self.active_region_id is not None:
+        if self.active_region_id is not None and not self.editing_text:
             self.session.update(self.editor.state)
         self.calculation.calculate(self.document)
 
@@ -1853,18 +1886,24 @@ class MainWindow(QMainWindow):
             ensure_accessible(self)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._closing:
+            super().closeEvent(event)
+            return
         if not self.files.close_requested():
             event.ignore()
             return
+        self._closing = True
+        self._restore_timer.stop()
         self._cancel_gesture()
         self.finish_editing()
         self.files.shutdown()
         self.calculation.close()
-        self.view.release_plot_items()
+        self.view.release_document()
         if self._clipboard_connection:
             QObject.disconnect(self._clipboard_connection)
             self._clipboard_connection = None
         QApplication.instance().removeEventFilter(self)
         if not self.interface_settings.save(self, self.theme):
             QMessageBox.warning(self, "Настройки интерфейса", "Не удалось сохранить расположение панелей.")
+        self.session = WorksheetSession(Worksheet())
         super().closeEvent(event)

@@ -719,6 +719,18 @@ def delete(state: EditorState, *, backward: bool) -> CommandResult:
     if edited is not state:
         return CommandResult(edited)
     path = cursor.address
+    if backward and (cursor.position == Position.BEFORE or cursor.position == Position.TEXT and cursor.offset == 0):
+        for depth in range(len(path) - 1, -1, -1):
+            address, index = path[:depth], path[depth]
+            parent = get_at(state.tree, address)
+            child_path = path[:depth + 1]
+            edge = _at_edge(parent.children[index], child_path)
+            if cursor != edge and cursor != editing_context(state.tree, edge):
+                break
+            if (parent.kind == Kind.UNARY and parent.token in ("+", "-")
+                    or parent.kind == Kind.BINARY and index == 1 and parent.children[0] == EMPTY):
+                destination = replace(cursor, address=(*address, *path[depth + 1:]))
+                return _commit(state, address, parent.children[index], destination)
     if cursor.position == Position.SLOT and path:
         address, index = path[:-1], path[-1]
         parent = get_at(state.tree, address)
@@ -754,20 +766,19 @@ def delete(state: EditorState, *, backward: bool) -> CommandResult:
     node = get_at(state.tree, address)
     if isinstance(node, EditNode) and node.kind == Kind.VECTORIZE:
         return remove_vectorization(state, address)
-    if not backward and isinstance(node, EditNode) and node.kind == Kind.UNARY and node.token in ("+", "-"):
-        element = node.children[0]
-    else:
-        element = _without_operator(node)
+    element = _without_operator(node, leading=not backward)
     if element is None:
         return CommandResult(state)
     return _commit(state, address, element, _at_edge(element, address, right=backward))
 
 
-def _without_operator(node: Editable) -> Editable | None:
+def _without_operator(node: Editable, *, leading: bool = False) -> Editable | None:
     if isinstance(node, Placeholder):
         return None
     children = node.children
     match node.kind:
+        case Kind.UNARY if leading and node.token in ("+", "-"):
+            return children[0]
         case Kind.BUILTIN_CONSTANT:
             return EMPTY
         case (Kind.FACTORIAL | Kind.RESULT | Kind.SYMBOLIC_RESULT

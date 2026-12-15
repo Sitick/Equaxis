@@ -16,14 +16,6 @@ from .calculation_cache import mathematical_signature, region_content, wants_res
 from .plot_dependencies import PlotDependencyBasis, unchanged_plots
 
 
-def _content(region):
-    return region_content(region)
-
-
-def _signature(document):
-    return mathematical_signature(document)
-
-
 def _limit_directions(region):
     try:
         return tuple(node.token for node, _ in _walk(region.tree)
@@ -37,7 +29,7 @@ class CalculationController:
         self.document_id = document_id or str(uuid4())
         self.document = document.calculation_snapshot()
         self.revision = 0
-        self._signature = _signature(document)
+        self._signature = mathematical_signature(self.document)
         self._next_request = 0
         self.active: RequestTag | None = None
         self.operation = "calculate"
@@ -58,26 +50,70 @@ class CalculationController:
 
     def synchronize(self, document: Worksheet) -> bool:
         self.visibility_changed = False
+        previous = self.document
+        regions = document.calculation_regions
+        self.formatting_changed = previous.display != document.display
+        same_settings = (previous.calculation, previous.row_height_mm) == (document.calculation, document.row_height_mm)
+        if same_settings and not self.formatting_changed and regions == previous.regions:
+            return False
         document = document.calculation_snapshot()
-        previous_regions = {r.id: r for r in self.document.math_regions}
-        signature = _signature(document)
+        same_members = len(regions) == len(previous.regions)
+        check_order = previous.row_height_mm != document.row_height_mm
+        updated = []
+        if same_members:
+            for before, after in zip(previous.regions, regions, strict=True):
+                if before is after:
+                    continue
+                if before.id != after.id or type(before) is not type(after):
+                    same_members = False
+                    break
+                check_order |= before.position != after.position
+                updated.append((before, after))
+        if not same_members:
+            updated = []
+            for region in regions:
+                try:
+                    before = previous.region(region.id)
+                except KeyError:
+                    continue
+                if before is not region and type(before) is type(region):
+                    updated.append((before, region))
+        replacements = {}
+        for before, after in updated:
+            if isinstance(after, PlotRegion):
+                if before.series != after.series:
+                    replacements[after.id] = region_content(after)
+            else:
+                self.formatting_changed |= before.display != after.display
+                if (before.source, before.draft) != (after.source, after.draft):
+                    replacements[after.id] = region_content(after)
+        content = self._signature[2]
+        if not same_members:
+            content = tuple(region_content(region) for region in calculation_order(regions, document.row_height_mm))
+        elif check_order:
+            known = {entry[0]: entry for entry in content}
+            known.update(replacements)
+            content = tuple(known[region.id] for region in calculation_order(regions, document.row_height_mm))
+        elif replacements:
+            content = tuple(replacements.get(entry[0], entry) for entry in content)
+        signature = document.calculation, document.row_height_mm, content
         changed = signature != self._signature
         before, after = self.document.calculation, document.calculation
         policy_changed = before.mode != after.mode or before.budget_multipliers != after.budget_multipliers
         self.document, self._signature = document, signature
-        valid = {r.id for r in document.calculation_regions}
-        self.results = {key: value for key, value in self.results.items() if key in valid}
-        for identifier in valid - self.results.keys():
-            self.results[identifier] = RegionResult(identifier)
-        for region in document.math_regions:
+        if not same_members:
+            records = self.results
+            old_types = {r.id: type(r) for r in previous.regions}
+            self.results = {r.id: records[r.id] if old_types.get(r.id) is type(r) else RegionResult(r.id) for r in regions}
+        for before, region in updated:
+            if isinstance(region, PlotRegion) or region.id not in replacements:
+                continue
             record = self.results[region.id]
-            before = previous_regions.get(region.id)
-            if before is not None and _content(before) == _content(region):
+            if region_content(before) == replacements[region.id]:
                 self.results[region.id] = result_for_region(record, before.source if before.draft is None else None, region)
-            elif before is not None and record.presentation is not None and _limit_directions(before) != _limit_directions(region):
+            elif record.presentation is not None and _limit_directions(before) != _limit_directions(region):
                 self.results[region.id] = replace(record, presentation=None, show_result=False)
-            if self.results[region.id] is not record:
-                self.visibility_changed = True
+            self.visibility_changed |= self.results[region.id] is not record
         if changed:
             self.revision += 1
             self.discard_request()
@@ -86,7 +122,7 @@ class CalculationController:
             self.phase = "stale"
             self.diagnostic = None
             if policy_changed:
-                self.results = {identifier: RegionResult(identifier) for identifier in valid}
+                self.results = {identifier: RegionResult(identifier) for identifier in self.results}
                 self._formatted.clear()
                 self._catalog_signature = self._catalog_policy = self._plot_basis = self.last_reply = None
                 self._catalogs.clear()
@@ -157,7 +193,7 @@ class CalculationController:
     def accept(self, reply: CalculationReply) -> bool:
         if reply.tag != self.active or reply.operation != self.operation:
             return False
-        expected = (tuple(r.id for r in calculation_order(self.document.regions, self.document.row_height_mm))
+        expected = (tuple(entry[0] for entry in self._signature[2])
                     if self.operation == "calculate" else tuple(self._formatting))
         if reply.completed and tuple(record.region_id for record in reply.regions) != expected:
             raise ValueError("Worker returned a mismatched region set or order")
@@ -223,8 +259,8 @@ class CalculationController:
     def pending_formats(self):
         if self.cache_request is None or self.active is not None:
             return {}
-        return {r.id: self.document.effective_display(r) for r in self.document.math_regions
-                if r.id in self._formatted and self._formatted[r.id] != self.document.effective_display(r)}
+        return {r.id: effective for r in self.document.math_regions
+                if r.id in self._formatted and (effective := self.document.effective_display(r)) != self._formatted[r.id]}
 
     def results_for_copy(self, identifiers):
         """Hide presentations whose settings changed, including during another active request."""

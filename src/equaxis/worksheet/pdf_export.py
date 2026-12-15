@@ -6,17 +6,19 @@ from stat import S_ISREG
 from PySide6.QtCore import QIODevice, QMarginsF, QSaveFile, QSize
 from PySide6.QtGui import QPageLayout, QPageSize, QPainter, QPdfWriter
 
+from equaxis.document_io.loader import file_revision
+from equaxis.document_io.revision import FileRevision
 from .printing import PrintDocument, PrintPage
 
 
-def pdf_destination_revision(path: Path) -> tuple[int, ...] | None:
+def pdf_destination_revision(path: Path) -> FileRevision | None:
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     if not S_ISREG(info.st_mode):
         raise OSError("Путь назначения должен указывать на обычный файл.")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return file_revision(path, follow_symlinks=False)
 
 
 def _paint_pdf(output: QSaveFile, document: PrintDocument, pages: tuple[PrintPage, ...]) -> None:
@@ -52,7 +54,7 @@ def _paint_pdf(output: QSaveFile, document: PrintDocument, pages: tuple[PrintPag
         raise OSError("Не удалось завершить формирование PDF.")
 
 
-def write_pdf(path: Path, document: PrintDocument, *, expected: tuple[int, ...] | None = None,
+def write_pdf(path: Path, document: PrintDocument, *, expected: FileRevision | None = None,
               page_numbers: tuple[int, ...] | None = None) -> None:
     pages = document.select_pages(page_numbers)
     if not pages:
@@ -63,7 +65,8 @@ def write_pdf(path: Path, document: PrintDocument, *, expected: tuple[int, ...] 
         raise OSError(f"Не удалось открыть файл для записи.\n{path}\n{output.errorString()}")
     try:
         _paint_pdf(output, document, pages)
-        if pdf_destination_revision(path) != expected:
+        current = pdf_destination_revision(path)
+        if current != expected and (current is None or not current.same_content(expected)):
             raise OSError("Файл назначения изменился. Повторите экспорт и подтвердите замену.")
         if not output.commit():
             raise OSError(f"Не удалось сохранить PDF.\n{path}\n{output.errorString()}")

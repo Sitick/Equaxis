@@ -327,7 +327,7 @@ def insert_character(state: EditorState, character: str) -> EditorState:
             return _try_replace(state, address, node, Cursor(address, Position.TEXT, offset))
 
     if character in ("+", "-", "*"):
-        return _insert_operator(state, cursor, character)
+        return _insert_infix(state, Kind.BINARY, character).state
     if cursor.position == Position.SLOT:
         if character in "0123456789.":
             node = number(character)
@@ -337,27 +337,6 @@ def insert_character(state: EditorState, character: str) -> EditorState:
             return state
         return _try_replace(state, address, node, Cursor(address, Position.TEXT, len(node.token)))
     return state
-
-
-def _insert_operator(state: EditorState, cursor: Cursor, operator: str) -> EditorState:
-    address = cursor.address
-    node = get_at(state.tree, address)
-    if isinstance(node, EditNode) and node.kind in (*_STATEMENTS, Kind.UNIT):
-        return state
-    if operator in ("+", "-") and (
-        cursor.position in (Position.SLOT, Position.BEFORE)
-        or cursor.position == Position.TEXT and cursor.offset == 0 and node.token
-    ):
-        nested = (*address, 0)
-        if isinstance(node, Placeholder):
-            position = Cursor(nested, Position.SLOT)
-        elif cursor.position == Position.TEXT:
-            position = Cursor(nested, Position.TEXT, 0)
-        else:
-            position = Cursor(nested, Position.BEFORE)
-        return _try_replace(state, address, EditNode(Kind.UNARY, (node,), operator), position)
-
-    return _insert_infix(state, Kind.BINARY, operator).state
 
 
 def _finished_operand(node: Editable, cursor: Cursor) -> EditNode | None:
@@ -405,6 +384,18 @@ def _insert_infix(
     cursor = _leaf_cursor(state) if selected is None else selected.edge(state.tree, right=True)
     path = cursor.address
     current = get_at(state.tree, path)
+    if selected is None and kind == Kind.BINARY and (
+        cursor.position in (Position.BEFORE, Position.SLOT)
+        or cursor.position == Position.TEXT and cursor.offset == 0
+    ):
+        if operator == "-" or operator == "+" and isinstance(current, Placeholder):
+            if isinstance(current, Placeholder) or current.kind not in (*_STATEMENTS, Kind.UNIT):
+                element = EditNode(Kind.UNARY, (current,), operator)
+                return _commit(state, path, element, _at_edge(current, (*path, 0)), limits=limits)
+        if (operator in ("+", "*", "/", "^") and isinstance(current, EditNode)
+                and current.kind not in (*_STATEMENTS, Kind.UNIT)):
+            element = EditNode(kind, (EMPTY, current), operator)
+            return _commit(state, path, element, Cursor((*path, 0), Position.SLOT), limits=limits)
     if isinstance(current, Placeholder):
         left = current
         if operator not in ("/", "^"):
