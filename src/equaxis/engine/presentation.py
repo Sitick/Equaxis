@@ -1,17 +1,36 @@
 """Display data shared by the numerical formatter, the worker and its clients."""
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
 import re
 
 from equaxis.units.definitions import UnitKind, normalize_unit_name
-from equaxis.units.dimensions import MAX_DIMENSION_DENOMINATOR, MAX_DIMENSION_NUMERATOR
+from equaxis.units.dimensions import Dimension, MAX_DIMENSION_DENOMINATOR, MAX_DIMENSION_NUMERATOR
 from equaxis.units.parser import MAX_UNIT_DEPTH, MAX_UNIT_NODES, UnitSyntax, UnitSyntaxKind
+
+from .ast import AttachUnit, Binary, Expression, Group, MatrixLiteral, Name, Number, Unary, UnitReference
+from .diagnostics import Diagnostic
+from .functions import SERIES_NOTICE, TRANSFORMATION_NOTICE
+from .limits import DEFAULT_LIMITS, EvaluationLimits
+from .matrix_display import CellPositions
+from .serializer import serialize
 
 
 _COEFFICIENT = re.compile(r"-?[0-9]+(?:[.,][0-9]+)?")
 _INTEGER = re.compile(r"-?[0-9]+")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
 _EXPONENT = re.compile(r"[+-][0-9]+")
+
+
+def matrix_text(cols: int, cells: Sequence[str], separator: str) -> str:
+    if cols == 1:
+        return "[" + separator.join(cells) + "]"
+    rows = (
+        "[" + separator.join(cells[start:start + cols]) + "]"
+        for start in range(0, len(cells), cols)
+    )
+    return "[" + separator.join(rows) + "]"
 
 
 @dataclass(frozen=True)
@@ -69,6 +88,11 @@ class NumericPresentation:
         return self.real.text + sign + imaginary.removeprefix("-")
 
 
+def quantity_number_text(number: NumericPresentation, symbol: str) -> str:
+    text = number.text
+    return f"({text})" if symbol and number.imaginary is not None else text
+
+
 @dataclass(frozen=True)
 class UnitPresentation:
     kind: UnitSyntaxKind
@@ -112,6 +136,250 @@ class QuantityMatrixPresentation:
     cols: int
     cells: tuple[QuantityMatrixCellPresentation, ...]
     common_unit: UnitPresentation | None
+
+
+class IsolatedStatus(StrEnum):
+    VALUE = "value"
+    DEFINITION = "definition"
+    ERROR = "error"
+    TIMEOUT = "timeout"
+    FORMAT_ERROR = "format_error"
+
+
+class PresentationKind(StrEnum):
+    SYMBOLIC = "symbolic"
+    UNDEFINED = "undefined"
+    REAL = "real"
+    COMPLEX = "complex"
+    BOOLEAN = "boolean"
+    FRACTION = "fraction"
+    MATRIX = "matrix"
+    QUANTITY = "quantity"
+    QUANTITY_MATRIX = "quantity_matrix"
+    VECTOR_PREVIEW = "vector_preview"
+
+
+def _number_part_from_text(value: str) -> NumberPart:
+    coefficient, _, denominator = value.partition("/")
+    coefficient, _, exponent = coefficient.partition("e")
+    return NumberPart(coefficient, denominator or None, exponent or None)
+
+
+def formatted_number_parts(text: str, kind: PresentationKind | None) -> NumericPresentation | None:
+    """Split the formatter's structural numeric text without changing its digits."""
+    if kind == PresentationKind.COMPLEX and text.endswith("i"):
+        real = None
+        imaginary = text[:-1]
+        for separator, sign in ((" - ", "-"), (" + ", "")):
+            if separator in imaginary:
+                real_text, imaginary = imaginary.split(separator, 1)
+                real = _number_part_from_text(real_text)
+                imaginary = sign + imaginary
+                break
+        compact = not imaginary.endswith("*")
+        implicit = imaginary in ("", "-")
+        coefficient = _number_part_from_text(imaginary + "1" if implicit else imaginary.removesuffix("*"))
+        return NumericPresentation(real, coefficient, compact, implicit)
+    if kind == PresentationKind.FRACTION or (
+        kind in (PresentationKind.REAL, PresentationKind.COMPLEX) and "e" in text
+    ):
+        return NumericPresentation(_number_part_from_text(text))
+    return None
+
+
+@dataclass(frozen=True)
+class DefinitionIssue:
+    line: int
+    diagnostic: Diagnostic
+
+
+@dataclass(frozen=True)
+class MatrixCellPresentation:
+    text: str
+    kind: PresentationKind
+    fraction: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class MatrixPresentation:
+    rows: int
+    cols: int
+    cells: tuple[MatrixCellPresentation, ...]
+
+
+VECTOR_PREVIEW_THRESHOLD = 64
+VECTOR_PREVIEW_EDGE = 6
+# Encoded clipboard strings share the existing 512 KiB result frame with the preview.
+MAX_VECTOR_COPY_BYTES = 256 * 1024
+
+
+@dataclass(frozen=True)
+class VectorPreview:
+    rows: int
+    cols: int
+    unit: UnitPresentation | None = None
+    copy_text: str | None = None
+    number_text: str | None = None
+    undefined_count: int = 0
+    quantity_sample: QuantityMatrixPresentation | None = None
+    matrix_sample: MatrixPresentation | None = None
+
+
+def dimensional_coordinate(name: str, unit: str) -> Expression:
+    reference = UnitReference(unit)
+    return Binary("/", AttachUnit(Name(name), reference), AttachUnit(Number("1"), reference))
+
+
+def unsigned_expression(node: Expression) -> tuple[bool, Expression]:
+    if isinstance(node, Unary) and node.operator == "-":
+        return True, node.operand
+    return False, node
+
+
+FORMAL_EXPRESSION_NOTICE = (
+    "Результат со свободными символами формален. Преобразования могут менять область определения выражения."
+)
+
+
+@dataclass(frozen=True)
+class RemainderPresentation:
+    variable: str
+    center: Expression
+    order: int
+
+    @property
+    def expression(self) -> Expression:
+        variable, _, unit = self.variable.partition("{")
+        base = dimensional_coordinate(variable, unit[:-1]) if unit else Name(variable)
+        if self.center != Number("0"):
+            center = self.center
+            negative, center = unsigned_expression(center)
+            base = Binary("+" if negative else "-", base, center)
+        return base if self.order == 1 else Binary("^", Group(base) if isinstance(base, Binary) else base,
+                                                  Number(str(self.order)))
+
+    def as_text(self, *, limits: EvaluationLimits = DEFAULT_LIMITS) -> str:
+        return f"O({serialize(self.expression, limits=limits)})"
+
+
+@dataclass(frozen=True)
+class SymbolicPresentation:
+    expression: Expression = field(compare=False)
+    has_free_symbols: bool
+    transformed: bool = False
+    infinity: int = 0
+    remainder: RemainderPresentation | None = None
+    taylor: bool = False
+    formal: bool = False
+    has_dimensional_coordinates: bool = False
+
+
+@dataclass(frozen=True)
+class CatalogUnit:
+    name: str
+    dimension: Dimension
+    kind: UnitKind
+    scale: float | None = None
+
+
+@dataclass(frozen=True)
+class IsolatedResult:
+    text: str | None = None
+    diagnostic: Diagnostic | None = None
+    status: IsolatedStatus = IsolatedStatus.VALUE
+    kind: PresentationKind | None = None
+    fraction: tuple[str, str] | None = None
+    definition_issue: DefinitionIssue | None = None
+    matrix: MatrixPresentation | None = None
+    quantity: QuantityPresentation | None = None
+    quantity_matrix: QuantityMatrixPresentation | None = None
+    dimension: Dimension | None = None
+    custom_units: tuple[CatalogUnit, ...] = ()
+    active_unit: str | None = None
+    unit_issue: Diagnostic | None = None
+    request_id: int | None = None
+    vector_preview: VectorPreview | None = None
+    approximate: bool = False
+    constant_id: str | None = None
+    symbolic: SymbolicPresentation | None = None
+    matrix_default_unit: str | None = None
+    discarded_cell_units: CellPositions = ()
+
+    @property
+    def vector_shape(self) -> tuple[int, int] | None:
+        if self.vector_preview is not None:
+            return self.vector_preview.rows, self.vector_preview.cols
+        matrix = self.matrix or self.quantity_matrix
+        if self.symbolic is not None:
+            expression = self.symbolic.expression
+            if isinstance(expression, AttachUnit):
+                expression = expression.operand
+            if isinstance(expression, MatrixLiteral):
+                matrix = expression
+        if matrix is not None and min(matrix.rows, matrix.cols) == 1 < max(matrix.rows, matrix.cols):
+            return matrix.rows, matrix.cols
+        return None
+
+    def matrix_cell_at(self, index: int) -> tuple[tuple[int, int], str] | None:
+        """Return the document position and displayed unit of a visible cell."""
+        quantity = self.vector_preview.quantity_sample if self.vector_preview is not None else self.quantity_matrix
+        if quantity is not None:
+            matrix = quantity
+            if not 0 <= index < len(matrix.cells):
+                return None
+            unit = matrix.common_unit or matrix.cells[index].unit
+            source = unit.source if unit is not None else ""
+        elif self.symbolic is not None:
+            expression = self.symbolic.expression
+            common = expression.unit.source if isinstance(expression, AttachUnit) else ""
+            matrix = expression.operand if common else expression
+            if not isinstance(matrix, MatrixLiteral) or not 0 <= index < len(matrix.elements):
+                return None
+            cell = matrix.elements[index]
+            source = common or (cell.unit.source if isinstance(cell, AttachUnit) else "")
+        else:
+            return None
+        cols = matrix.cols
+        if (preview := self.vector_preview) is not None:
+            cols = preview.cols
+            if index >= VECTOR_PREVIEW_EDGE:
+                index += preview.rows * cols - 2 * VECTOR_PREVIEW_EDGE
+        return divmod(index, cols), source
+
+    @property
+    def symbolic_notice(self) -> str:
+        if self.symbolic is not None and self.symbolic.has_dimensional_coordinates:
+            return "Свободная размерная переменная показана как отношение к единице. Для переноса скопируйте исходную формулу."
+        if self.symbolic is not None and self.symbolic.taylor:
+            return SERIES_NOTICE
+        if self.symbolic is not None and self.symbolic.transformed:
+            return TRANSFORMATION_NOTICE
+        return (FORMAL_EXPRESSION_NOTICE if self.symbolic is not None
+                and (self.symbolic.has_free_symbols or self.symbolic.formal) else "")
+
+    @property
+    def missing_elements_text(self) -> str:
+        if self.vector_preview is not None:
+            count = self.vector_preview.undefined_count
+            size = self.vector_preview.rows * self.vector_preview.cols
+        elif self.matrix is not None:
+            size = len(self.matrix.cells)
+            count = sum(cell.kind == PresentationKind.UNDEFINED for cell in self.matrix.cells)
+        elif self.quantity_matrix is not None:
+            size = len(self.quantity_matrix.cells)
+            count = sum(cell.number.undefined for cell in self.quantity_matrix.cells)
+        elif self.symbolic is not None:
+            expression = self.symbolic.expression
+            if isinstance(expression, AttachUnit):
+                expression = expression.operand
+            if not isinstance(expression, MatrixLiteral):
+                return ""
+            cells = expression.elements
+            size = len(cells)
+            count = sum((cell.operand if isinstance(cell, AttachUnit) else cell) == Name("undefined") for cell in cells)
+        else:
+            return ""
+        return f"Элементов: {size}\nНе определено: {count}" if count else ""
 
 
 def decode_number(data: object, max_length: int) -> NumericPresentation:

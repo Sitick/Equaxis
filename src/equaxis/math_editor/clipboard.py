@@ -1,14 +1,14 @@
 """Validated interchange for formula fragments, independent of the system clipboard."""
 
 import json
-import re
 from dataclasses import dataclass
 
+from equaxis._json_validation import check_depth, unique_fields
 from equaxis.engine import EngineError, parse, serialize
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits, check_matrix_size
 from equaxis.units.parser import MAX_UNIT_DEPTH
 
-from .cursor import Cursor, Position, _at_edge
+from .cursor import Cursor, Position, _at_edge, editing_context
 from .editing import (
     CommandResult, EditorState, _commit, _leaf_cursor, edit_text, replace_indices, replace_selection, selected_content,
 )
@@ -17,7 +17,6 @@ from .model import (
     EMPTY, Editable, EditIssue, EditNode, Kind, Placeholder, _limit_issue, _validate_matrix_shape, from_ast, get_at, indexed,
     matrix, matrix_cell, to_ast, unit_draft, unit_expression, validate_edit_token, _STATEMENTS, _UNIT_PARTS,
 )
-from .navigation import editing_context
 from .selection import IndexFragment, IndexRange, LinearRange, MatrixFragment, MatrixRange, SubtreeRange, TextRange
 from .unit_editing import paste_unit_fragment, unit_range
 
@@ -29,8 +28,6 @@ FORMAT_VERSION = 3
 MAX_CLIPBOARD_BYTES = DEFAULT_LIMITS.max_expression_length * 32
 _FIELDS = {"kind", "children", "token", "draft"}
 _MATRIX_FIELDS = _FIELDS | {"rows", "cols"}
-# Ordinary text, including Base64, contains none of the characters that affect nesting.
-_JSON_STRUCTURE = re.compile(r'["\\{}\[\]]')
 
 
 class ClipboardError(ValueError):
@@ -91,38 +88,14 @@ def _encode_content(content: Editable | IndexFragment | MatrixFragment, limits: 
 
 
 def _unique_members(pairs: list[tuple[str, object]]) -> dict:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ClipboardError("Повторяющееся поле в формуле буфера обмена")
-    return result
+    return unique_fields(pairs, "Повторяющееся поле в формуле буфера обмена", error=ClipboardError)
 
 
 def _check_json_depth(document: str, max_depth: int, *, envelope_depth: int = 0) -> None:
     # The envelope adds one object. An edit node can add an object and a children array.
-    max_json_depth = envelope_depth + 1 + 2 * max_depth
-    depth = 0
-    quoted = False
-    escaped_at = -1
-    for token in _JSON_STRUCTURE.finditer(document):
-        index = token.start()
-        char = document[index]
-        if quoted:
-            if index == escaped_at:
-                continue
-            if char == '\\':
-                escaped_at = index + 1
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "{[":
-            depth += 1
-            if depth > max_json_depth:
-                raise ClipboardError("Превышена глубина формулы в буфере обмена")
-        elif char in "}]":
-            depth -= 1
-            if depth < 0:
-                raise ClipboardError("Повреждённые данные формулы в буфере обмена")
+    check_depth(document, envelope_depth + 1 + 2 * max_depth,
+                ClipboardError("Превышена глубина формулы в буфере обмена"),
+                unbalanced=ClipboardError("Повреждённые данные формулы в буфере обмена"))
 
 
 def decode_tree(payload: bytes, *, limits: EvaluationLimits = DEFAULT_LIMITS) -> Editable:

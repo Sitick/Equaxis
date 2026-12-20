@@ -7,12 +7,10 @@ from equaxis.engine import Diagnostic, EngineError
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits
 from equaxis.math_editor.model import EditNode, Kind, _walk
 
-from .calculation import PassLimits, RegionResult, ResultPhase
+from .calculation import PassLimits, RegionResult, ResultPhase, mathematical_signature, region_content, result_for_region, wants_result
 from .calculation_protocol import CalculationReply, CalculationSnapshot, RequestTag
 from .model import Worksheet
-from .order import calculation_order
 from .plot import CurveSeries, FunctionSeries, ParametricSeries, PlotRegion
-from .calculation_cache import mathematical_signature, region_content, wants_result, result_for_region
 from .plot_dependencies import PlotDependencyBasis, unchanged_plots
 
 
@@ -27,9 +25,9 @@ def _limit_directions(region):
 class CalculationController:
     def __init__(self, document: Worksheet, *, document_id: str | None = None):
         self.document_id = document_id or str(uuid4())
-        self.document = document.calculation_snapshot()
         self.revision = 0
-        self._signature = mathematical_signature(self.document)
+        self._signature = mathematical_signature(document)
+        self.document = document.calculation_snapshot()
         self._next_request = 0
         self.active: RequestTag | None = None
         self.operation = "calculate"
@@ -56,7 +54,6 @@ class CalculationController:
         same_settings = (previous.calculation, previous.row_height_mm) == (document.calculation, document.row_height_mm)
         if same_settings and not self.formatting_changed and regions == previous.regions:
             return False
-        document = document.calculation_snapshot()
         same_members = len(regions) == len(previous.regions)
         check_order = previous.row_height_mm != document.row_height_mm
         updated = []
@@ -89,18 +86,20 @@ class CalculationController:
                     replacements[after.id] = region_content(after)
         content = self._signature[2]
         if not same_members:
-            content = tuple(region_content(region) for region in calculation_order(regions, document.row_height_mm))
+            content = tuple(region_content(region) for region in document.ordered_calculation_regions)
         elif check_order:
             known = {entry[0]: entry for entry in content}
             known.update(replacements)
-            content = tuple(known[region.id] for region in calculation_order(regions, document.row_height_mm))
-        elif replacements:
-            content = tuple(replacements.get(entry[0], entry) for entry in content)
+            content = tuple(known[region.id] for region in document.ordered_calculation_regions)
+        else:
+            document._reuse_calculation_order(previous, updated)
+            if replacements:
+                content = tuple(replacements.get(entry[0], entry) for entry in content)
         signature = document.calculation, document.row_height_mm, content
         changed = signature != self._signature
         before, after = self.document.calculation, document.calculation
         policy_changed = before.mode != after.mode or before.budget_multipliers != after.budget_multipliers
-        self.document, self._signature = document, signature
+        self.document, self._signature = document.calculation_snapshot(), signature
         if not same_members:
             records = self.results
             old_types = {r.id: type(r) for r in previous.regions}
@@ -117,19 +116,19 @@ class CalculationController:
         if changed:
             self.revision += 1
             self.discard_request()
-            self.cache_request = None
+            self.cache_request = self.last_reply = None
             self._calculated_sources.clear()
             self.phase = "stale"
             self.diagnostic = None
             if policy_changed:
                 self.results = {identifier: RegionResult(identifier) for identifier in self.results}
                 self._formatted.clear()
-                self._catalog_signature = self._catalog_policy = self._plot_basis = self.last_reply = None
+                self._catalog_signature = self._catalog_policy = self._plot_basis = None
                 self._catalogs.clear()
                 self._retained_plots = frozenset()
                 return changed
             keep = self._prune_catalogs()
-            self._retained_plots = unchanged_plots(self._plot_basis, document, self.results)
+            self._retained_plots = unchanged_plots(self._plot_basis, self.document, self.results)
             self._stale(set(keep) | self._retained_plots)
             if not any(record.plot_point_count for record in self.results.values()):
                 self._plot_basis = None
@@ -183,7 +182,7 @@ class CalculationController:
         self.operation = "calculate"
         self.phase = "running"
         self.diagnostic = None
-        self.cache_request = None
+        self.cache_request = self.last_reply = None
         same_policy = self._catalog_policy == (self.snapshot.limits, self.snapshot.pass_limits.max_operations)
         keep = set(self._catalog_prefix()) | self._retained_plots if not full and same_policy else set()
         self.results = {r.id: self.results[r.id] if r.id in keep else replace(self.results[r.id], phase=ResultPhase.RUNNING, address=None, points=None, plot_data=None)
@@ -282,7 +281,7 @@ class CalculationController:
 
     def fail(self, diagnostic: Diagnostic):
         self.discard_request()
-        self.cache_request = None
+        self.cache_request = self.last_reply = None
         self._calculated_sources.clear()
         self.phase = "failed"
         self.diagnostic = diagnostic

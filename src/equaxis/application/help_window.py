@@ -1,13 +1,11 @@
 """Modeless Qt Widgets help and the bundled worksheet chooser."""
 
-import platform
 import re
 from functools import partial
-from importlib.metadata import PackageNotFoundError, metadata, version
+from importlib.metadata import PackageNotFoundError, version
 from weakref import ref
 
-import PySide6
-from PySide6.QtCore import Qt, qVersion
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
@@ -15,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .help_content import HOME, INSTALL_ROOT, RESOURCES, example_catalog, help_pages
+from .help_content import HOME, RESOURCES, example_catalog, help_pages
 
 
 _KEY = Qt.ItemDataRole.UserRole
@@ -320,25 +318,6 @@ def show_about(owner) -> None:
         release = version("equaxis")
     except PackageNotFoundError:
         release = QApplication.applicationVersion() or "сборка из исходников"
-    licenses = ["Equaxis — GNU General Public License v3.0 (GPL-3.0-only)",
-                "Дополнительное разрешение для Microsoft Visual C++ Runtime: LICENSE-EXCEPTION.txt",
-                "Python — Python Software Foundation License"]
-    for component in ("PySide6-Essentials", "shiboken6", "numpy", "pyqtgraph", "sympy",
-                      "mpmath", "lark", "ruamel.yaml", "colorama", "pip"):
-        try:
-            info = metadata(component)
-        except PackageNotFoundError:
-            continue
-        license_name = info.get("License-Expression") or info.get("License")
-        if not license_name:
-            license_name = next((line.rsplit(" :: ", 1)[-1] for line in info.get_all("Classifier", [])
-                                 if line.startswith("License ::")), "")
-        if license_name:
-            licenses.append(f"{component} — {license_name.strip().splitlines()[0]}")
-    folder = INSTALL_ROOT / "licenses"
-    details = "\n".join(licenses)
-    if folder.is_dir():
-        details += f"\n\nТексты лицензий и сведения о соответствующих исходниках:\n{folder}"
     dialog = QMessageBox(owner)
     dialog.setPalette(owner.palette())
     dialog.setWindowTitle("О программе")
@@ -347,12 +326,6 @@ def show_about(owner) -> None:
     dialog.setIconPixmap(icon.pixmap(64, 64))
     dialog.setTextFormat(Qt.TextFormat.PlainText)
     dialog.setText(f"Equaxis {release}")
-    dialog.setInformativeText(
-        "GNU General Public License v3.0 (GPL-3.0-only)\n"
-        "Дополнительное разрешение для Microsoft Visual C++ Runtime\n"
-        f"Python {platform.python_version()}\nQt {qVersion()} · PySide6 {PySide6.__version__}"
-    )
-    dialog.setDetailedText(details)
-    dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+    dialog.setStandardButtons(QMessageBox.StandardButton.Close)
     dialog.exec()
     dialog.deleteLater()

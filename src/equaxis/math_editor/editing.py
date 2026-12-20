@@ -11,7 +11,7 @@ from equaxis.engine.limits import DEFAULT_LIMITS, NUMBER_PATTERN, EvaluationLimi
 from equaxis.engine.serializer import inline_needs_group
 from equaxis.engine.validation import NAME_CHAR, normalize_name
 
-from .cursor import Cursor, Position, _at_edge, after_replacement, beginning, end, is_valid
+from .cursor import Cursor, Position, _at_edge, after_replacement, beginning, end, is_valid, leaf_cursor
 from .model import (
     Address, EMPTY, Editable, EditIssue, EditNode, Kind, Placeholder, _STATEMENTS, _limit_issue, get_at, indexed, name,
     number, replace_at,
@@ -171,15 +171,7 @@ def _text_node(text: str, kind: Kind, offset: int) -> tuple[EditNode, int]:
 
 
 def _leaf_cursor(state: EditorState) -> Cursor:
-    cursor = state.cursor
-    node = get_at(state.tree, cursor.address)
-    if cursor.position in (Position.BEFORE, Position.AFTER):
-        if isinstance(node, Placeholder):
-            return Cursor(cursor.address, Position.SLOT)
-        if node.kind in (Kind.NUMBER, Kind.NAME):
-            offset = len(node.token) if cursor.position == Position.AFTER else 0
-            return Cursor(cursor.address, Position.TEXT, offset)
-    return cursor
+    return leaf_cursor(get_at(state.tree, state.cursor.address), state.cursor)
 
 
 def _input_number(text: str) -> bool:
@@ -264,17 +256,6 @@ def replace_indices(
     return _commit(state, address, tree, cursor, limits=limits)
 
 
-def delete_selection(state: EditorState) -> CommandResult:
-    from .unit_editing import delete_unit
-
-    selected = state.selected
-    if isinstance(selected, DefinitionParametersRange):
-        return remove_definition_parameters(state, selected.address)
-    if selected is not None and (result := delete_unit(state, backward=True)) is not None:
-        return result
-    return replace_selection(state, "" if isinstance(selected, TextRange) else EMPTY)
-
-
 def remove_definition_parameters(state: EditorState, address: Address) -> CommandResult:
     definition = get_at(state.tree, address)
     target, body = definition.children[0], definition.children[-1]
@@ -282,29 +263,7 @@ def remove_definition_parameters(state: EditorState, address: Address) -> Comman
     return _commit(state, address, assignment, _at_edge(target, (*address, 0), right=True))
 
 
-def insert_character(state: EditorState, character: str) -> EditorState:
-    """Apply one character from the input method, preserving unfinished tokens."""
-    if len(character) != 1:
-        return state
-    from .unit_editing import declare_unit, insert_unit, type_unit
-
-    if (result := type_unit(state, character)) is not None:
-        return result.state
-    if character == "{":
-        return insert_unit(state).state
-    if character == " " and state.tree == name("unit") and _leaf_cursor(state).offset == 4:
-        return declare_unit(state).state
-    selected = state.selected
-    if isinstance(selected, (IndexRange, MatrixRange)):
-        return state
-    if isinstance(selected, TextRange):
-        return edit_text(state, selected, character).state
-    if isinstance(selected, (SubtreeRange, LinearRange)):
-        removed = delete_selection(state)
-        if removed.issue is not None:
-            return state
-        inserted = insert_character(removed.state, character)
-        return state if inserted is removed.state else inserted
+def _insert_leaf_character(state: EditorState, character: str) -> EditorState:
     cursor = _leaf_cursor(state)
     address = cursor.address
     current = get_at(state.tree, address)

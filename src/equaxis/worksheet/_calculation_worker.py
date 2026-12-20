@@ -6,10 +6,8 @@ import sys
 from equaxis.engine import Diagnostic, EngineError
 from equaxis.engine.isolated import isolated_failure, IsolatedStatus
 from .calculation import ResultPhase
-
-from .calculation import evaluate_document, format_region
 from .calculation_protocol import (
-    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, decode_snapshot, decode_format, encode_reply,
+    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis,
     _message_tag, _read_snapshot_data, _read_format_data, _reply_data, _tag,
 )
 
@@ -53,6 +51,10 @@ def _chunks(records, limit, basis=None):
 def session_main():
     """A session owns one bounded cache; complete frames delimit atomic revisions."""
     from uuid import uuid4
+
+    # Formatting also loads the evaluator before the session announces readiness.
+    import equaxis.engine.result_formatting
+
     from .calculation_cache import DocumentEvaluation
     from .session_protocol import CHUNK_REGIONS, frame, read_frame
     session_id = str(uuid4())
@@ -158,57 +160,11 @@ def session_main():
             sys.stdout.buffer.flush()
         # Only the bounded cache owns a finished pass while the worker waits on stdin.
         del frames, encoded, reply, data, envelope, line
-        previous = result = snapshot = None
+        previous = result = snapshot = preferences = None
         basis = candidate = old = current = None
 
 
-def main():
-    line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
-    snapshot = decode_snapshot(line)
-    tag = snapshot.tag
-    try:
-        result = evaluate_document(snapshot.document, limits=snapshot.limits, pass_limits=snapshot.pass_limits)
-        reply = CalculationReply(tag, result.regions, result.completed, result.diagnostic,
-                                 operations=result.operations, elapsed_seconds=result.elapsed_seconds,
-                                 executed_operations=result.executed_operations)
-        try:
-            payload = encode_reply(reply)
-        except ValueError:
-            if not any(record.plot_point_count for record in reply.regions):
-                raise
-            payload = encode_reply(_without_plot_points(reply))
-    except (ValueError, ArithmeticError, RecursionError) as error:
-        result = None
-        payload = encode_reply(CalculationReply(tag, completed=False, diagnostic=Diagnostic("worker_failed", str(error))))
-    sys.stdout.buffer.write(payload)
-    sys.stdout.buffer.flush()
-    if result is None or not result.completed:
-        return
-    formulas = {region.id for region in snapshot.document.math_regions}
-    records = {record.region_id: record for record in result.regions if record.region_id in formulas}
-    for line in iter(lambda: sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1), b""):
-        request, calculation_request, preferences = decode_format(line)
-        if (request.document_id, request.revision, calculation_request) != (tag.document_id, tag.revision, tag.request_id):
-            raise ValueError("Unknown cached calculation")
-        if not set(preferences) <= records.keys():
-            raise ValueError("Unknown cached region")
-        updated = []
-        for key, display in preferences.items():
-            try:
-                record = format_region(records[key], display, snapshot.limits)
-            except EngineError as error:
-                record = replace(records[key], phase=ResultPhase.ERROR,
-                    presentation=replace(isolated_failure(error.diagnostic), status=IsolatedStatus.FORMAT_ERROR))
-            updated.append(record)
-        updated = tuple(updated)
-        payload = encode_reply(CalculationReply(request, updated, operation="format"))
-        records.update((record.region_id, record) for record in updated)
-        sys.stdout.buffer.write(payload)
-        sys.stdout.buffer.flush()
-
-
 if __name__ == "__main__":
-    if '--session' in sys.argv:
-        session_main()
-    else:
-        main()
+    if sys.argv[1:] != ["--session"]:
+        raise SystemExit("The document worker requires --session")
+    session_main()

@@ -4,11 +4,10 @@ from dataclasses import dataclass
 
 from equaxis.engine import EngineError
 from equaxis.engine.ast import Assignment, NumericResult
-from equaxis.engine.context import RESERVED_NAMES
+from equaxis.engine.identifiers import RESERVED_NAMES
 from equaxis.engine.settings import CalculationSettings
 
-from .calculation import BindingTrace, ResultPhase, draft_target
-from .calculation_cache import region_content
+from .calculation import BindingTrace, ResultPhase, draft_target, region_content
 from .plot import NamedSeries, PlotRegion, source_names
 from .regions import RegionDisplay
 

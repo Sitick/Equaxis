@@ -1,20 +1,18 @@
 """One Qt-free sequential pass over an immutable worksheet snapshot."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from equaxis.engine import Diagnostic, EngineError, parse
 from equaxis.engine.ast import Assignment, FunctionDefinition, IndexAssignment, NumericResult, SymbolicResult, UnitDefinitionStatement
-from equaxis.engine.context import (
-    Binding, EvaluationContext, ORIGIN_NAME, RESERVED_NAMES,
-)
+from equaxis.engine.identifiers import ORIGIN_NAME, RESERVED_NAMES
 from equaxis.engine.isolated import CatalogUnit, IsolatedResult, IsolatedStatus, isolated_failure, encode_isolated_result, MAX_ISOLATED_REPLY_BYTES
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationBudget, EvaluationLimits, calculation_limits, fail_limit
 from equaxis.engine.parser import assignment_target
-from equaxis.engine.prepared import PreparedExpressions
-from equaxis.engine.result_formatting import _format_unit_choice
-from equaxis.engine.sequence import ResultValue, _evaluate_statement
 from equaxis.engine.settings import BUDGET_MULTIPLIERS, DOCUMENT_OPERATIONS, CalculationSettings
 from equaxis.engine.validation import normalize_name
 from equaxis.math_editor.diagnostic_location import address_for_parsed
@@ -22,12 +20,16 @@ from equaxis.math_editor.model import EditNode, Kind, to_ast
 from equaxis.units.registry import SI_REGISTRY, UnitRegistry
 
 from .model import Worksheet
-from .plot import CurveSeries, PlotRegion
-from .plot_calculation import (
+from .plot import (
     MAX_PASS_PLOT_OPERATIONS, MAX_PASS_PLOT_POINTS, PLOT_TIMEOUT, PLOT_TIME_SECONDS,
-    PlotPoints, PlotResult, VariablePlotCache, evaluate_curves, evaluate_series,
+    CurveSeries, PlotPoints, PlotRegion, PlotResult, series_key,
 )
 from .regions import MathRegion, RegionDisplay
+
+if TYPE_CHECKING:
+    from equaxis.engine.context import Binding
+    from equaxis.engine.prepared import PreparedExpressions
+    from equaxis.engine.sequence import ResultValue
 
 
 class ResultPhase(StrEnum):
@@ -90,31 +92,6 @@ class BindingTrace:
     physical_reads: tuple[str, ...] = ()
 
 
-class WorksheetContext(EvaluationContext):
-    reads: dict[str, tuple[Binding | None, bool]] | None = None
-    physical_reads: dict | None = None
-
-    def get(self, name):
-        value = super().get(name)
-        if self.reads is not None:
-            self.reads[name] = value, self.is_unavailable(name)
-        return value
-
-    def physical_signature(self, name):
-        signature = super().physical_signature(name)
-        if self.physical_reads is not None:
-            self.physical_reads[name] = signature
-        return signature
-
-    def replay(self, effect: MathReplay):
-        if effect.target is not None:
-            if effect.binding is None:
-                self.invalidate(effect.target)
-            else:
-                self.bind(effect.target, effect.binding)
-        self._unit_registry = effect.registry
-
-
 @dataclass(frozen=True)
 class RegionResult:
     region_id: str
@@ -123,9 +100,9 @@ class RegionResult:
     address: tuple[int, ...] | None = None
     catalog: tuple[CatalogUnit, ...] = ()
     show_result: bool = False
-    value: ResultValue | None = field(default=None, compare=False, repr=False)
+    value: "ResultValue | None" = field(default=None, compare=False, repr=False)
     registry: UnitRegistry = field(default=SI_REGISTRY, compare=False, repr=False)
-    presented: ResultValue | None = field(default=None, compare=False, repr=False)
+    presented: "ResultValue | None" = field(default=None, compare=False, repr=False)
     points: PlotPoints | None = None
     plot_operations: int = field(default=0, compare=False, repr=False)
     replay: MathReplay | None = field(default=None, compare=False, repr=False)
@@ -197,6 +174,55 @@ class _RegionBudget(EvaluationBudget):
         self.require(span, cost)
         self.remaining -= cost
         self.total.consume(span, cost)
+
+
+def region_content(region):
+    # Coordinates matter through order only; display never changes the environment.
+    if isinstance(region, PlotRegion):
+        return region.id, series_key(region.series), None
+    return region.id, region.mathematical_source, region.draft
+
+
+def wants_result(region):
+    return region.draft is None and (region.source.rstrip().endswith('=') or region.symbolic_result is not None)
+
+
+def _origin_span(region, address, parse_source=None):
+    from equaxis.math_editor.model import _from_ast_with_origins
+    node = region.statement if parse_source is None else parse_source(region.source)
+    _, origins = _from_ast_with_origins(node)
+    while address not in origins and address:
+        address = address[:-1]
+    return origins[address].span
+
+
+def result_for_region(record, previous_source, after, *, parse_source=None):
+    """Reuse a value while adapting visibility and diagnostic addresses to the marker."""
+    visible = wants_result(after) if record.phase == ResultPhase.SUCCESS else record.show_result
+    address, presentation = record.address, record.presentation
+    if previous_source is not None and previous_source != after.source and after.draft is None:
+        if address is not None and previous_source.rstrip().endswith(('=', '->')) != wants_result(after):
+            address = (0, *address) if wants_result(after) else (address[1:] if address[:1] == (0,) else None)
+        if (presentation is not None and presentation.diagnostic is not None
+                and presentation.diagnostic.span is not None and address is not None):
+            span = _origin_span(after, address, parse_source)
+            presentation = replace(presentation, diagnostic=replace(presentation.diagnostic, span=span))
+    if (visible, address, presentation) == (record.show_result, record.address, record.presentation):
+        return record
+    return replace(record, show_result=visible, address=address, presentation=presentation)
+
+
+def mathematical_signature(document):
+    sources = {}
+    contents = []
+    for region in document.ordered_calculation_regions:
+        if isinstance(region, MathRegion) and region.draft is None:
+            if region.source not in sources:
+                sources[region.source] = region.mathematical_source
+            contents.append((region.id, sources[region.source], None))
+        else:
+            contents.append(region_content(region))
+    return document.calculation, document.row_height_mm, tuple(contents)
 
 
 def draft_target(region: MathRegion) -> str | None:
@@ -277,6 +303,8 @@ def format_region(record: RegionResult, display: RegionDisplay, limits: Evaluati
                   *, budget: EvaluationBudget | None = None) -> RegionResult:
     if record.value is None:
         return record
+    from equaxis.engine.result_formatting import _format_unit_choice
+
     budget = EvaluationBudget(limits) if budget is None else budget
     base = IsolatedResult(status=IsolatedStatus.VALUE)
     reply, presented, active = _format_unit_choice(record.value, record.presented if record.presented is not None else record.value,
@@ -289,15 +317,34 @@ def format_region(record: RegionResult, display: RegionDisplay, limits: Evaluati
                    phase=ResultPhase.ERROR if reply.diagnostic is not None else ResultPhase.SUCCESS)
 
 
-def evaluate_document(document: Worksheet, *, limits: EvaluationLimits = DEFAULT_LIMITS,
-                      pass_limits: PassLimits | None = None, clock=monotonic,
-                      _context=None, _prefix=(), _prefix_cost=0, _after=None, _parse=parse, _plot_cache=None,
-                      _math_replays=None, _observe=None, _prepared: PreparedExpressions | None = None) -> PassResult:
+def _prepare_pass(document: Worksheet, limits: EvaluationLimits, pass_limits: PassLimits | None):
     ordered = document.ordered_calculation_regions
     pass_limits = document_pass_limits(document.calculation, pass_limits)
     if len(ordered) > pass_limits.max_regions:
         raise ValueError("Document exceeds the pass region limit")
-    limits = calculation_limits(document.calculation, limits)
+    return ordered, calculation_limits(document.calculation, limits), pass_limits
+
+
+def evaluate_document(document: Worksheet, *, limits: EvaluationLimits = DEFAULT_LIMITS,
+                      pass_limits: PassLimits | None = None, clock=monotonic,
+                      _context=None, _prefix=(), _prefix_cost=0, _after=None, _parse=parse, _plot_cache=None,
+                      _math_replays=None, _observe=None, _prepared: PreparedExpressions | None = None) -> PassResult:
+    ordered, limits, pass_limits = _prepare_pass(document, limits, pass_limits)
+    return _evaluate_ordered(document, ordered, limits=limits, pass_limits=pass_limits, clock=clock,
+                             _context=_context, _prefix=_prefix, _prefix_cost=_prefix_cost, _after=_after,
+                             _parse=_parse, _plot_cache=_plot_cache, _math_replays=_math_replays,
+                             _observe=_observe, _prepared=_prepared)
+
+
+def _evaluate_ordered(document: Worksheet, ordered: tuple[MathRegion | PlotRegion, ...], *,
+                      limits: EvaluationLimits, pass_limits: PassLimits, clock=monotonic,
+                      _context=None, _prefix=(), _prefix_cost=0, _after=None, _parse=parse, _plot_cache=None,
+                      _math_replays=None, _observe=None, _prepared: PreparedExpressions | None = None) -> PassResult:
+    from equaxis.engine.sequence import _evaluate_statement
+
+    from .calculation_context import WorksheetContext
+    from .plot_calculation import VariablePlotCache, evaluate_curves, evaluate_series
+
     started = clock()
     total = EvaluationBudget(replace(limits, max_operations=pass_limits.max_operations), prepared=_prepared)
     total.consume(None, _prefix_cost)

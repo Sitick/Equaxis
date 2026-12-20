@@ -1,6 +1,5 @@
 """Grouped controls backed by the same catalog used by the evaluator."""
 
-from decimal import Decimal, localcontext
 from html import escape
 
 from PySide6.QtCore import QSize, Qt
@@ -18,20 +17,8 @@ def _symbol(item: BuiltinConstant) -> str:
 
 
 def _tooltip(item: BuiltinConstant) -> str:
-    number = item.number
-    if number.is_Rational:
-        numerator, denominator = map(int, number.as_numer_denom())
-        with localcontext() as context:
-            context.prec = len(str(abs(numerator))) + len(str(denominator)) * 4
-            value = str(Decimal(numerator) / Decimal(denominator))
-        sign = "="
-    elif number.is_real is False:
-        value = str(number).replace("I", "√(−1)")
-        sign = "="
-    else:
-        value = str(number.evalf(item.significant_digits or 10))
-        sign = "≈" if item.exact else "="
-    unit = f" {escape(item.unit.source)}" if item.unit is not None else ""
+    sign, value = item.reference_value
+    unit = f" {escape(item.unit_source)}" if item.unit_source is not None else ""
     if item.category == ConstantCategory.MATHEMATICAL:
         precision = "Точная математическая константа"
         if sign == "≈":
@@ -42,8 +29,8 @@ def _tooltip(item: BuiltinConstant) -> str:
             precision += " · приближённое справочное значение"
     else:
         precision = f"Измеренная константа · {item.significant_digits} значащих цифр"
-        if item.uncertainty is not None:
-            precision += f" · стандартная неопределённость {item.uncertainty.evalf(2)}{unit}"
+        if item.uncertainty_text is not None:
+            precision += f" · стандартная неопределённость {item.uncertainty_text}{unit}"
     source = f"{item.edition} · {item.source}" if item.edition else item.source
     return (f"<b>{escape(item.name)}</b><br>{_symbol(item)} {sign} {escape(value)}{unit}"
             f"<br>{precision}<br>Источник: {escape(source)}<br>Синтаксис: const({item.identifier})")

@@ -1,21 +1,24 @@
 """Lightweight formula items; one shared editor is owned by the application."""
 
+from collections import deque
 from dataclasses import fields, replace
 from math import isclose
-from time import monotonic
+from time import monotonic, sleep
 
 from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen, QRegion, QTransform, QKeySequence
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QToolTip, QWidget, QGraphicsProxyWidget
 
-from equaxis.engine import EngineError
+from equaxis.engine import Diagnostic, EngineError
 from equaxis.math_editor.cursor_layout import CursorGeometry
 from equaxis.math_editor.diagnostic_location import diagnostic_text
-from equaxis.math_editor.layout import LayoutBox, layout_editable, layout_result, region_at, result_matrix_cell_at
+from equaxis.math_editor.layout import (
+    LayoutBox, layout_editable, layout_result, region_at, result_matrix_cell_at, source_layout_builder,
+)
 from equaxis.math_editor.model import solver_address
 from equaxis.math_editor.renderer import paint_layout, paint_diagnostic
 
-from .model import Worksheet, takes_part_in_calculation
+from .model import Worksheet
 from .regions import MathRegion
 from .plot import PlotRegion
 from .plot_item import VectorPlotItem
@@ -25,12 +28,13 @@ from .regions import Position
 from .settings import GridSettings, MAX_COORDINATE_MM
 from .geometry import DISPLAY_UNITS_PER_MM, MIN_ZOOM, MAX_ZOOM, snap_position, validate_zoom, visible_grid
 from .calculation import RegionResult, ResultPhase
-from .order import calculation_order
+from .order import takes_part_in_calculation
 from .text import TextRegion
 from .text_item import TextItem
 from .page_overlay import PageOverlay
 
 MM_PER_UNIT = 1 / DISPLAY_UNITS_PER_MM
+GUI_BATCH_SECONDS = 0.006
 DISABLED_CALCULATION = "Вычисление отключено"
 
 
@@ -40,9 +44,50 @@ def formula_font() -> QFont:
     return font
 
 
+def _layout_formula(node) -> LayoutBox:
+    return layout_editable(node, formula_font())
+
+
+SourceLayout = tuple[LayoutBox | None, Diagnostic | None]
+
+
+def _formula_layout_key(region: MathRegion):
+    return (region.source, region.structured_solvers) if region.draft is None else region.id
+
+
+def _formula_source_layout(region: MathRegion, build, *, opening=False) -> SourceLayout:
+    try:
+        tree = region.tree_for_source_layout() if opening else region.tree
+        return build(tree), None
+    except EngineError as error:
+        return None, error.diagnostic
+
+
+def prepare_formula_layouts(document: Worksheet) -> dict[tuple[str, tuple[int, ...]] | str, SourceLayout]:
+    """Prepare value-only source layouts without a widget or paint device."""
+    layouts = {}
+    seen_sources = set()
+    build = source_layout_builder(formula_font())
+    next_yield = monotonic() + GUI_BATCH_SECONDS
+    for region in document.math_regions:
+        if monotonic() >= next_yield:
+            # Give the GUI thread a chance to acquire the GIL during a long
+            # sequence of layouts, even when the shared metrics stay warm.
+            sleep(0.001)
+            next_yield = monotonic() + GUI_BATCH_SECONDS
+        key = _formula_layout_key(region)
+        if key not in layouts:
+            layouts[key] = _formula_source_layout(region, build, opening=True)
+        if region.enabled and region.draft is None and region.source not in seen_sources:
+            seen_sources.add(region.source)
+            # The controller will use this cached normalized source after the handoff.
+            _ = region.mathematical_source
+    return layouts
+
+
 class FormulaItem(QGraphicsItem):
     def __init__(self, region: MathRegion, view: QGraphicsView, box: LayoutBox | None = None, *,
-                 paper: bool = False) -> None:
+                 paper: bool = False, source_layout: SourceLayout | None = None) -> None:
         super().__init__()
         self.view = view
         self.paper = paper
@@ -53,25 +98,23 @@ class FormulaItem(QGraphicsItem):
         self.result_box = None
         self.result_origin = QPointF()
         self._disabled_hint: QGraphicsRectItem | None = None
-        self.set_region(region, box)
+        self.set_region(region, box, source_layout=source_layout)
 
-    def set_region(self, region: MathRegion, box: LayoutBox | None = None) -> None:
+    def set_region(self, region: MathRegion, box: LayoutBox | None = None, *,
+                   source_layout: SourceLayout | None = None) -> None:
         self.prepareGeometryChange()
         source_changed = (region.source, region.draft) != (self.region.source, self.region.draft)
         orientation_changed = region.display.vector_orientation != self.region.display.vector_orientation
         enabled_changed = region.enabled != self.region.enabled
         if source_changed and self.calculation.phase in (ResultPhase.SUCCESS, ResultPhase.ERROR, ResultPhase.INCOMPLETE):
             self.calculation = replace(self.calculation, phase=ResultPhase.STALE, address=None)
-        if box is not None:
+        if source_layout is not None:
+            self.box, self.source_diagnostic = source_layout
+        elif box is not None:
             self.box = box
             self.source_diagnostic = None
         elif self.box is None or source_changed or region.structured_solvers != self.region.structured_solvers:
-            try:
-                self.box = layout_editable(region.tree, formula_font())
-                self.source_diagnostic = None
-            except EngineError as error:
-                self.box = None
-                self.source_diagnostic = error.diagnostic
+            self.box, self.source_diagnostic = _formula_source_layout(region, _layout_formula)
         self.region = region
         if not region.enabled and not self.paper and self._disabled_hint is None:
             self._disabled_hint = QGraphicsRectItem(self)
@@ -279,7 +322,8 @@ class WorksheetView(QGraphicsView):
     pointer_changed = Signal(object, object)
     navigation_issue = Signal(str)
 
-    def __init__(self, document: Worksheet, parent: QWidget | None = None, *, plot_antialias=True) -> None:
+    def __init__(self, document: Worksheet, parent: QWidget | None = None, *, plot_antialias=True,
+                 formula_layouts=None) -> None:
         super().__init__(parent)
         self._ready = False
         self._navigating = False
@@ -311,6 +355,10 @@ class WorksheetView(QGraphicsView):
         self._result_timer.timeout.connect(self._apply_result_batch)
         self._pending_results = None
         self._keep_plot_preview = False
+        self._retired_scenes = deque()
+        self._retire_timer = QTimer(self)
+        self._retire_timer.setSingleShot(True)
+        self._retire_timer.timeout.connect(self._retire_scene_items)
         self._document = replace(document, regions=())
         self._preview_ids: set[str] = set()
         self.page_overlay = PageOverlay(document.pages)
@@ -326,7 +374,7 @@ class WorksheetView(QGraphicsView):
         self.setTransform(QTransform.fromScale(DISPLAY_UNITS_PER_MM, DISPLAY_UNITS_PER_MM))
         self.items_by_id: dict[str, FormulaItem | TextItem | VectorPlotItem | ImageItem] = {}
         self.setSceneRect(-100, -100, 410, 497)
-        self.set_document(document)
+        self.set_document(document, formula_layouts=formula_layouts)
         self._ready = True
         self.home()
 
@@ -369,7 +417,7 @@ class WorksheetView(QGraphicsView):
             self.grid = settings
             self.viewport().update()
 
-    def set_document(self, document: Worksheet) -> None:
+    def set_document(self, document: Worksheet, *, formula_layouts=None) -> None:
         previous, self._document = self._document, document
         if document.pages != previous.pages:
             self.page_overlay.set_pages(document.pages)
@@ -390,21 +438,23 @@ class WorksheetView(QGraphicsView):
                     else:
                         changes.append((before, after))
             if changes is None:
-                self._replace_items(document)
+                self._replace_items(document, formula_layouts=formula_layouts)
                 order_changed = True
             else:
                 for before, after in changes:
                     self.update_region(after)
-                    order_changed |= (takes_part_in_calculation(before) != takes_part_in_calculation(after)
-                                      or takes_part_in_calculation(after) and before.position != after.position)
+                    if self.show_calculation_order and not order_changed and before is not after:
+                        included = takes_part_in_calculation(after)
+                        order_changed = (takes_part_in_calculation(before) != included
+                                         or included and before.position != after.position)
             self._preview_ids.clear()
         if self.show_calculation_order and order_changed:
             self._update_order()
 
-    def _replace_items(self, document):
+    def _replace_items(self, document, *, formula_layouts=None):
         identifiers = {r.id for r in document.regions}
         bulk = not self.items_by_id or not identifiers
-        formula_boxes = {}
+        formula_layouts = {} if formula_layouts is None else formula_layouts
         for identifier in self.items_by_id.keys() - identifiers:
             self._remove_region_item(identifier, paint=not bulk)
         bounds = self.sceneRect()
@@ -414,17 +464,7 @@ class WorksheetView(QGraphicsView):
                 self._remove_region_item(region.id, paint=not bulk)
                 item = None
             if item is None:
-                if isinstance(region, MathRegion):
-                    key = (region.source, region.structured_solvers) if region.draft is None else None
-                    item = FormulaItem(region, self, formula_boxes.get(key))
-                    if key is not None and item.box is not None:
-                        formula_boxes[key] = item.box
-                elif isinstance(region, PlotRegion):
-                    item = VectorPlotItem(region, self)
-                elif isinstance(region, ImageRegion):
-                    item = ImageItem(region, self)
-                else:
-                    item = TextItem(region, self)
+                item = self._new_item(region, formula_layouts)
                 self.items_by_id[region.id] = item
                 self.scene().addItem(item)
                 bounds = bounds.united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100))
@@ -438,6 +478,87 @@ class WorksheetView(QGraphicsView):
         self.ensure_working_area()
         if bulk:
             self.viewport().update()
+
+    def _new_item(self, region, formula_layouts):
+        if isinstance(region, MathRegion):
+            key = _formula_layout_key(region)
+            if key not in formula_layouts:
+                formula_layouts[key] = _formula_source_layout(region, _layout_formula)
+            return FormulaItem(region, self, source_layout=formula_layouts[key])
+        if isinstance(region, PlotRegion):
+            return VectorPlotItem(region, self)
+        if isinstance(region, ImageRegion):
+            return ImageItem(region, self)
+        return TextItem(region, self)
+
+    def prepare_scene(self, document, formula_layouts, *, batched=True):
+        """Build a detached scene, yielding on the GUI thread between batches."""
+        scene = QGraphicsScene()
+        bounds = self.sceneRect()
+        items = {}
+        plots = []
+        started = monotonic()
+        for index, region in enumerate(document.regions):
+            if isinstance(region, PlotRegion):
+                # Defer the renderer until the user accepts replacement.
+                plots.append((index, region))
+                items[region.id] = None
+                continue
+            item = self._new_item(region, formula_layouts)
+            item.setZValue(index)
+            scene.addItem(item)
+            items[region.id] = item
+            bounds = bounds.united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100))
+            if batched and monotonic() - started >= GUI_BATCH_SECONDS:
+                yield
+                started = monotonic()
+        yield scene, items, bounds, plots
+
+    def replace_scene(self, document, formula_layouts, *, prepared=None):
+        """Publish the new document and detach every item of the previous one."""
+        if prepared is None:
+            prepared = next(self.prepare_scene(document, formula_layouts, batched=False))
+        scene, items, bounds, plots = prepared
+        for index, region in plots:
+            item = VectorPlotItem(region, self)
+            item.setZValue(index)
+            scene.addItem(item)
+            items[region.id] = item
+            bounds = bounds.united(item.sceneBoundingRect().adjusted(-100, -100, 100, 100))
+        # Disconnect the interactive graph objects before the new sheet is
+        # published. Detached formula, text and image items can retire later.
+        self.release_plot_items(paint=False)
+        old_scene, old_items = self.scene(), self.items_by_id
+        self._document = document
+        self.items_by_id = items
+        self._preview_ids.clear()
+        self.page_overlay.reset(document.pages)
+        self.set_grid(document.grid)
+        scene.setParent(self)
+        self.setScene(scene)
+        self._set_working_rect(self.sceneRect().united(bounds))
+        if self.show_calculation_order:
+            self.order_numbers = {region.id: index for index, region in
+                                  enumerate(document.ordered_calculation_regions, 1)}
+        if old_items:
+            self._retired_scenes.append((old_scene, old_items))
+            self._retire_timer.start(0)
+        else:
+            old_scene.deleteLater()
+
+    def _retire_scene_items(self, *, closing=False):
+        started = monotonic()
+        while self._retired_scenes:
+            scene, items = self._retired_scenes[0]
+            while items:
+                _, item = items.popitem()
+                scene.removeItem(item)
+                del item
+                if not closing and monotonic() - started >= GUI_BATCH_SECONDS:
+                    self._retire_timer.start(0)
+                    return
+            self._retired_scenes.popleft()
+            scene.deleteLater()
 
     def _region_damage(self, item):
         bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
@@ -459,22 +580,27 @@ class WorksheetView(QGraphicsView):
         if damage is not None:
             self.viewport().update(damage)
 
-    def release_plot_items(self):
+    def cancel_result_batch(self) -> None:
         self._result_timer.stop()
         self._pending_results = None
         self.applying_results = False
-        for identifier, item in tuple(self.items_by_id.items()):
-            if isinstance(item, VectorPlotItem):
-                self._remove_region_item(identifier)
+
+    def release_plot_items(self, *, paint=True):
+        self.cancel_result_batch()
+        identifiers = tuple(key for key, item in self.items_by_id.items() if isinstance(item, VectorPlotItem))
+        for identifier in identifiers:
+            self._remove_region_item(identifier, paint=paint)
 
     def release_document(self) -> None:
+        self._retire_timer.stop()
+        self._retire_scene_items(closing=True)
         self.release_plot_items()
         self.items_by_id.clear()
         self.scene().clear()
         self._document = Worksheet()
 
     def set_calculations(self, records: dict[str, RegionResult], *, keep_plot_preview=False) -> None:
-        self._result_timer.stop()
+        self.cancel_result_batch()
         pending = []
         for key, record in records.items():
             item = self.items_by_id.get(key)
@@ -491,6 +617,7 @@ class WorksheetView(QGraphicsView):
         if pending is None:
             return
         started = monotonic()
+        changed = QRegion()
         for key, record in pending:
             item = self.items_by_id.get(key)
             if item is not None:
@@ -500,11 +627,14 @@ class WorksheetView(QGraphicsView):
                 else:
                     item.set_calculation(record)
                 if pending is not self._pending_results:
+                    self.viewport().update(changed)
                     return
-                self.viewport().update(damage.united(self._region_damage(item)))
-            if monotonic() - started >= 0.006:
+                changed += damage.united(self._region_damage(item))
+            if monotonic() - started >= GUI_BATCH_SECONDS:
+                self.viewport().update(changed)
                 self._result_timer.start(0)
                 return
+        self.viewport().update(changed)
         self._pending_results = None
         self.applying_results = False
         self.results_applied.emit()
@@ -517,8 +647,7 @@ class WorksheetView(QGraphicsView):
 
     def _update_order(self) -> None:
         previous = self.order_numbers
-        self.order_numbers = {r.id: i for i, r in enumerate(
-            calculation_order(self._document.regions, self._document.row_height_mm), 1)}
+        self.order_numbers = {r.id: i for i, r in enumerate(self._document.ordered_calculation_regions, 1)}
         for identifier in previous.keys() | self.order_numbers.keys():
             if previous.get(identifier) != self.order_numbers.get(identifier) and identifier in self.items_by_id:
                 self.viewport().update(self._region_damage(self.items_by_id[identifier]))
@@ -679,6 +808,27 @@ class WorksheetView(QGraphicsView):
 
     def center_region(self, identifier: str) -> None:
         self.center_document(self.items_by_id[identifier].sceneBoundingRect().center())
+
+    def reveal_history_regions(self, identifiers, previous) -> None:
+        """Scroll to an affected region, or its former position if it was removed."""
+        visible = self.mapToScene(self.viewport().rect()).boundingRect()
+        targets = []
+        for identifier in identifiers:
+            bounds = self.items_by_id[identifier].sceneBoundingRect()
+            if visible.intersects(bounds):
+                return
+            targets.append(bounds)
+        if not targets:
+            for region in previous:
+                if region.id not in self.items_by_id:
+                    point = QPointF(region.position.x_mm, region.position.y_mm)
+                    if visible.contains(point):
+                        return
+                    targets.append(QRectF(point.x(), point.y(), 1, 1))
+        if targets:
+            center = visible.center()
+            target = min(targets, key=lambda bounds: (bounds.center() - center).manhattanLength())
+            self.ensureVisible(target, 1, 1)
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawBackground(painter, rect)

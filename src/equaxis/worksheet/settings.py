@@ -5,6 +5,7 @@ from math import isfinite
 import re
 
 MAX_COORDINATE_MM = 1_000_000.0
+DEFAULT_ROW_HEIGHT_MM = 5.0
 MIN_GRID_STEP_MM = 0.01
 MAX_GRID_STEP_MM = 10_000.0
 DEFAULT_DEBOUNCE_MS = 200
@@ -30,6 +31,12 @@ def finite_number(value: float, name: str) -> None:
         valid = False
     if not valid:
         raise ValueError(f"{name} must be a finite number")
+
+
+def validate_row_height(height: float) -> None:
+    finite_number(height, "row_height_mm")
+    if not 0.001 <= height <= 2_000_000:
+        raise ValueError("Logical row height must be between 0.001 and 2000000 mm")
 
 
 @dataclass(frozen=True)

@@ -12,8 +12,7 @@ from PySide6.QtWidgets import QGraphicsScene, QGraphicsSimpleTextItem, QGraphics
 
 from equaxis.engine import Diagnostic
 from equaxis.math_editor.model import EMPTY
-from .calculation import RegionResult, ResultPhase
-from .calculation_cache import mathematical_signature, result_for_region, wants_result
+from .calculation import RegionResult, ResultPhase, mathematical_signature, result_for_region, wants_result
 from .calculation_controller import CalculationController
 from .geometry import DISPLAY_UNITS_PER_MM
 from .model import Worksheet
@@ -67,13 +66,13 @@ def _resolution(transform: QTransform) -> float:
     return sqrt(x * y) / DISPLAY_UNITS_PER_MM
 
 
-def _paper_view() -> QGraphicsView:
+def paper_view(*, font: QFont | None = None) -> QGraphicsView:
     # PyQtGraph measures ticks through its associated view. A fixed logical
     # scale gives axes and plot grid the same tick density on every output device.
     view = QGraphicsView()
     view.setScene(QGraphicsScene(view))
     view.setTransform(QTransform.fromScale(DISPLAY_UNITS_PER_MM, DISPLAY_UNITS_PER_MM))
-    view.setFont(QFont("Sans Serif"))
+    view.setFont(QFont("Sans Serif") if font is None else font)
     palette = QPalette()
     for role, color in ((QPalette.ColorRole.Base, "white"), (QPalette.ColorRole.Window, "white"),
                         (QPalette.ColorRole.Text, "black"), (QPalette.ColorRole.WindowText, "black"),
@@ -144,7 +143,7 @@ class PrintDocument:
                  annotate_issues: bool = False) -> None:
         self.settings = document.pages
         self.calculation_phase, records, self.calculation_diagnostic = _current_results(document, calculation)
-        self._view = _paper_view()
+        self._view = paper_view()
         view = proxy(self._view)
         self._plots = {}
         issues = []

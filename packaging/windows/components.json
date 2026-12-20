@@ -115,6 +115,8 @@
     "QtOpenGLWidgets.pyi",
     "QtPrintSupport.pyd",
     "QtPrintSupport.pyi",
+    "QtSvg.pyd",
+    "QtSvg.pyi",
     "QtWidgets.pyd",
     "QtWidgets.pyi",
     "Qt6Core.dll",
@@ -122,6 +124,7 @@
     "Qt6OpenGL.dll",
     "Qt6OpenGLWidgets.dll",
     "Qt6PrintSupport.dll",
+    "Qt6Svg.dll",
     "Qt6Widgets.dll",
     "pyside6.abi3.dll",
     "msvcp140.dll",
@@ -145,6 +148,7 @@
     "Qt licensing and component attribution: https://doc.qt.io/qt-6/licensing.html",
     "Qt for Python licensing and component attribution: https://doc.qt.io/qtforpython-6/licenses.html",
     "Qt Base source: https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz",
+    "Qt SVG source: https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qtsvg-everywhere-src-6.12.0.tar.xz",
     "Qt Translations source: https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qttranslations-everywhere-src-6.12.0.tar.xz",
     "PySide6 and Shiboken6 source: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz"
   ]

@@ -20,7 +20,8 @@ class WorksheetEditor(EditorWidget):
     def __init__(self, parent=None):
         self._anchor_fraction = QPointF()
         self.calculation_enabled = True
-        super().__init__(parent)
+        # The worksheet supplies the region layout when the editor first opens.
+        super().__init__(parent, layout_initial=False)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAutoFillBackground(False)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)

@@ -25,8 +25,11 @@ class PageOverlay:
 
     def set_pages(self, pages: PageSettings) -> None:
         if pages != self.pages:
-            self.pages = pages
-            self._fits.clear()
+            self.reset(pages)
+
+    def reset(self, pages: PageSettings) -> None:
+        self.pages = pages
+        self._fits.clear()
 
     def forget(self, identifier: str) -> None:
         self._fits.pop(identifier, None)

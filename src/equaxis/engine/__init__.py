@@ -4,18 +4,18 @@ from importlib import import_module
 
 from .diagnostics import Diagnostic, EngineError
 from .limits import EvaluationLimits
-from .scalar_value import ScalarValue
 from .settings import CalculationSettings, ComputationMode, DisplaySettings
 
 
 # Keep package initialization independent of units importing the numerical primitives.
 _EXPORTS = {
+    "ScalarValue": "scalar_value",
     "BooleanValue": "context", "EvaluationContext": "context", "MatrixValue": "context",
     "UserFunction": "context", "Value": "context", "QuantityValue": "context",
     "QuantityMatrixValue": "context",
     "UndefinedValue": "undefined", "UNDEFINED": "undefined",
-    "DefinitionIssue": "isolated", "IsolatedResult": "isolated", "IsolatedStatus": "isolated",
-    "MatrixCellPresentation": "isolated", "MatrixPresentation": "isolated", "PresentationKind": "isolated",
+    "DefinitionIssue": "presentation", "IsolatedResult": "presentation", "IsolatedStatus": "presentation",
+    "MatrixCellPresentation": "presentation", "MatrixPresentation": "presentation", "PresentationKind": "presentation",
     "EvaluationResult": "sequence", "evaluate_lines": "sequence", "evaluate_isolated": "isolated",
     "SymbolicValue": "symbolic",
     "evaluate": "evaluator", "format_value": "formatting", "parse": "parser",
@@ -23,7 +23,7 @@ _EXPORTS = {
 }
 
 __all__ = [
-    "CalculationSettings", "ComputationMode", "Diagnostic", "DisplaySettings", "EngineError", "EvaluationLimits", "ScalarValue", *_EXPORTS,
+    "CalculationSettings", "ComputationMode", "Diagnostic", "DisplaySettings", "EngineError", "EvaluationLimits", *_EXPORTS,
 ]
 
 

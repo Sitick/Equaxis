@@ -8,9 +8,9 @@ from stat import S_ISREG
 
 from equaxis.worksheet import Worksheet
 from equaxis.worksheet.calculation_protocol import (
-    MAX_REQUEST_BYTES, CalculationSnapshot, RequestTag, _read_snapshot_data, _snapshot_data,
+    MAX_REQUEST_BYTES, CalculationSnapshot, RequestTag, _read_snapshot_data, _snapshot_data, check_message_depth,
 )
-from equaxis.worksheet.session_protocol import frame, read_frame
+from equaxis.worksheet.session_protocol import frame
 
 from ._yaml import parse_yaml
 from .errors import DocumentError, DocumentErrorCode as Code
@@ -147,10 +147,11 @@ def _check_worker_request(document: Worksheet) -> None:
         encoded = frame(_UUID, "request", payload)
         if len(encoded) > MAX_REQUEST_BYTES:
             raise ValueError("Превышен размер запроса сессии")
-        # The receiver has its own bounds on the serialized editor tree.
-        decoded = read_frame(encoded, MAX_REQUEST_BYTES)["payload"]
-        decoded.pop("full")
-        _read_snapshot_data(decoded)
+        check_message_depth(encoded.decode("utf-8"), envelope_depth=1)
+        # The generated frame uses fixed keys and disallows non-finite numbers.
+        # Validate its payload with the same model decoder used by the receiver.
+        payload.pop("full")
+        _read_snapshot_data(payload)
     except (ValueError, RecursionError) as error:
         raise DocumentError(Code.WORKER_REQUEST, str(error), path="$.regions") from error
 

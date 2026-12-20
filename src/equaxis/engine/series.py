@@ -12,12 +12,6 @@ from .numerics import calculate_number
 from .symbolic_transformations import check_symbolic_size, substitute
 
 
-MAX_TAYLOR_ORDER = 20
-SERIES_NOTICE = (
-    "Для точных данных коэффициенты сохраняют точность. Метка ≈ относится к численным значениям "
-    "при вычислении полинома. Погрешность приближения исходной функции зависит от точки. "
-    "Остаточный член O обозначает локальный порядок, без численной оценки погрешности."
-)
 _SHIFT = sp.Symbol("@taylor_shift", real=True)
 _ENTIRE = (sp.sin, sp.cos, sp.sinh, sp.cosh, sp.exp)
 

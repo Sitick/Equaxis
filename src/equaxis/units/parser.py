@@ -1,12 +1,16 @@
 """Parse only unit names, products, quotients, groups and exact powers."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from functools import lru_cache
 import re
+from typing import TYPE_CHECKING
 
-import sympy as sp
+if TYPE_CHECKING:
+    import sympy as sp
 
 from equaxis.engine.ast import Span
 from equaxis.engine.diagnostics import EngineError
@@ -59,7 +63,7 @@ class ParsedUnit:
     dimension: Dimension
     scale: sp.Expr
     kind: UnitKind = UnitKind.LINEAR
-    offset: sp.Expr = sp.S.Zero
+    offset: sp.Expr | int = 0
     interval_name: str | None = None
 
     def __post_init__(self) -> None:
@@ -77,12 +81,12 @@ class ParsedUnit:
 @dataclass(frozen=True, slots=True)
 class _Term:
     dimension: Dimension
-    scale: sp.Expr
+    scale: sp.Expr | None
     depth: int
     atom: UnitDefinition | None = None
 
     def require_composable(self, span: Span) -> None:
-        if self.atom is not None and self.atom.offset:
+        if self.atom is not None and self.atom.has_offset:
             fail_limit("affine_unit_in_compound", "Аффинная шкала недопустима в составной единице", span)
 
 
@@ -93,11 +97,13 @@ class _SyntaxTerm:
 
 
 class _UnitParser:
-    def __init__(self, source: str, registry: UnitRegistry | None, budget: EvaluationBudget, *, draft: bool = False):
+    def __init__(self, source: str, registry: UnitRegistry | None, budget: EvaluationBudget, *,
+                 draft: bool = False, evaluate_scale: bool = True):
         self.source = source
         self.registry = registry
         self.budget = budget
         self.draft = draft
+        self.evaluate_scale = evaluate_scale
         self.incomplete = False
         self.tokens = (token for token in _TOKENS.finditer(source) if not token.group().isspace())
         self.nodes = 0
@@ -235,12 +241,18 @@ class _UnitParser:
             return _SyntaxTerm(self._syntax(UnitSyntaxKind.SYMBOL, span, token=token), 1)
         if self.value == "1":
             self._advance()
-            return _Term(DIMENSIONLESS, sp.S.One, 1)
+            scale = exact_coefficient(1, positive=True) if self.evaluate_scale else None
+            return _Term(DIMENSIONLESS, scale, 1)
         if normalize_unit_name(self.value) is None:
             fail_limit("unit_syntax_error", "Ожидалось имя единицы или открывающая скобка", span)
-        unit = self.registry.resolve(self.value, budget=self.budget, span=span)
+        if self.evaluate_scale:
+            unit = self.registry.resolve(self.value, budget=self.budget, span=span)
+            scale = unit.scale
+        else:
+            unit = self.registry.describe(self.value, span)
+            scale = None
         self._advance()
-        return _Term(unit.dimension, unit.scale, 1, unit)
+        return _Term(unit.dimension, scale, 1, unit)
 
     def _powered(self, nesting: int) -> _Term | _SyntaxTerm:
         term = self._atom(nesting)
@@ -260,7 +272,11 @@ class _UnitParser:
             dimension = term.dimension ** exponent
         except EngineError as error:
             raise EngineError(replace(error.diagnostic, span=span)) from error
-        scale = scale_operation("^", term.scale, sp.Rational(exponent.numerator, exponent.denominator), self.budget, span)
+        scale = None
+        if term.scale is not None:
+            from sympy import Rational
+
+            scale = scale_operation("^", term.scale, Rational(exponent.numerator, exponent.denominator), self.budget, span)
         return _Term(dimension, scale, depth)
 
     def expression(self, nesting: int = 1) -> _Term | _SyntaxTerm:
@@ -285,19 +301,23 @@ class _UnitParser:
                 dimension = left.dimension * right.dimension if operator == "*" else left.dimension / right.dimension
             except EngineError as error:
                 raise EngineError(replace(error.diagnostic, span=span)) from error
-            scale = scale_operation(operator, left.scale, right.scale, self.budget, span)
+            scale = None
+            if left.scale is not None:
+                assert right.scale is not None
+                scale = scale_operation(operator, left.scale, right.scale, self.budget, span)
             left = _Term(dimension, scale, depth)
         return left
 
 
 def _parse(
-    source: str, registry: UnitRegistry | None, policy: EvaluationBudget, *, draft: bool = False,
+    source: str, registry: UnitRegistry | None, policy: EvaluationBudget, *,
+    draft: bool = False, evaluate_scale: bool = True,
 ) -> tuple[_Term | _SyntaxTerm, bool]:
     if not isinstance(source, str):
         fail_limit("unit_syntax_error", "Выражение единицы должно быть строкой")
     if len(source) > min(MAX_UNIT_SOURCE_LENGTH, policy.limits.max_expression_length):
         fail_limit("expression_too_long", "Выражение единицы слишком длинное", Span(0, len(source), 1, 1))
-    parser = _UnitParser(source, registry, policy, draft=draft)
+    parser = _UnitParser(source, registry, policy, draft=draft, evaluate_scale=evaluate_scale)
     term = parser.expression()
     if parser.value:
         fail_limit("unit_syntax_error", "Лишний токен в выражении единицы", parser._span())
@@ -319,6 +339,13 @@ def parse_unit_draft(source: str) -> tuple[UnitSyntax, bool]:
     return term.tree, incomplete
 
 
+def unit_signature(source: str, *, registry: UnitRegistry = SI_REGISTRY) -> tuple[Dimension, UnitKind]:
+    """Resolve a unit's dimension and kind without calculating its scale."""
+    term, _ = _parse(source, registry, unit_budget(None, None), evaluate_scale=False)
+    assert isinstance(term, _Term)
+    return term.dimension, term.atom.kind if term.atom is not None else UnitKind.LINEAR
+
+
 def parse_unit(
     source: str, *, registry: UnitRegistry = SI_REGISTRY,
     limits: EvaluationLimits | None = None, budget: EvaluationBudget | None = None,
@@ -327,7 +354,7 @@ def parse_unit(
     if not isinstance(registry, UnitRegistry):
         fail_limit("invalid_unit_definition", "Для разбора выражения требуется реестр единиц")
     term, _ = _parse(source, registry, unit_budget(limits, budget))
-    assert isinstance(term, _Term)
+    assert isinstance(term, _Term) and term.scale is not None
     atom = term.atom
     if atom is None:
         return ParsedUnit(source, term.dimension, term.scale)

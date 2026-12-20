@@ -1,12 +1,17 @@
 """Display settings and unit selection for numeric and symbolic matrix presentations."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import StrEnum
 
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH, UnitDefinition, UnitKind
 from equaxis.units.display import base_unit_source, unit_factor_key
 from equaxis.units.parser import parse_unit, parse_unit_syntax
-from equaxis.units.values import Unit
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from equaxis.units.values import Unit
 from .diagnostics import EngineError
 from .limits import fail_limit
 
@@ -20,6 +25,12 @@ class VectorOrientation(StrEnum):
     BY_SHAPE = "by_shape"
     VERTICAL = "vertical"
     HORIZONTAL = "horizontal"
+
+
+def vertical_vector(columns: int, orientation: VectorOrientation) -> bool:
+    return orientation == VectorOrientation.VERTICAL or (
+        orientation == VectorOrientation.BY_SHAPE and columns == 1
+    )
 
 
 def validate_cell_units(entries) -> CellUnits:
@@ -40,11 +51,16 @@ def validate_cell_units(entries) -> CellUnits:
 
 def matrix_display_unit(source, dimension, registry, budget, *, kind=UnitKind.LINEAR):
     unit = parse_unit(source, registry=registry, budget=budget)
-    if unit.dimension != dimension:
-        fail_limit("incompatible_dimensions", "Единица результата имеет другую размерность")
-    if unit.kind is not kind:
-        fail_limit("incompatible_quantity_kinds", "Единица не соответствует виду величины")
+    check_matrix_unit_signature((unit.dimension, unit.kind), dimension, kind)
     return unit
+
+
+def check_matrix_unit_signature(signature, dimension, kind):
+    actual_dimension, actual_kind = signature
+    if actual_dimension != dimension:
+        fail_limit("incompatible_dimensions", "Единица результата имеет другую размерность")
+    if actual_kind is not kind:
+        fail_limit("incompatible_quantity_kinds", "Единица не соответствует виду величины")
 
 
 def compatible_cell_units(shape, signature_at, entries: CellUnits, registry, budget):

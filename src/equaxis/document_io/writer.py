@@ -19,7 +19,7 @@ from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.worksheet import MathRegion, TextRegion, Worksheet
 from equaxis.worksheet.model import Region
 from equaxis.worksheet.image import ImageRegion
-from equaxis.worksheet.plot import PlotRegion, PlotViewState, VariableSeries, VectorSeries, migrate_vector_series, named_curves, plot_fields
+from equaxis.worksheet.plot import PlotRegion, VariableSeries, VectorSeries, migrate_vector_series, named_curves, plot_fields
 
 from ._yaml import Node, field_path
 from .atomic import atomic_write
@@ -27,7 +27,7 @@ from .errors import DocumentError, DocumentErrorCode as Code
 from .limits import MAX_FILE_BYTES, MAX_REGIONS, MAX_YAML_DEPTH, MAX_YAML_NODES
 from .loader import _check_worker_request, _file_too_large, file_revision
 from .revision import FileRevision
-from .schema import _DISPLAY, _REGION_DISPLAY, _TEXT_STYLE, restore_worksheet, validate_schema
+from .schema import SCHEMA_VERSION, _DISPLAY, _REGION_DISPLAY, _TEXT_STYLE, restore_worksheet, validate_schema
 
 
 _TAGS = {kind: Tag(suffix=f"tag:yaml.org,2002:{kind}") for kind in ("str", "null", "bool", "int", "float", "map", "seq")}
@@ -124,18 +124,7 @@ def _persistent_fields(worksheet: Worksheet) -> dict:
                 raise DocumentError(Code.INVALID_MODEL, str(error), path=f"$.regions[{index}]") from error
     if mode != "exact":
         calculation["mode"] = mode.value
-    version = 18
-    for region in worksheet.math_regions:
-        if not region.enabled:
-            version = 20
-            break
-        if region.display.vector_orientation != VectorOrientation.BY_SHAPE:
-            version = 19
-    if any(isinstance(region, PlotRegion) and region.view_state != PlotViewState() for region in worksheet.regions):
-        version = 21
-    if any(isinstance(region, ImageRegion) for region in worksheet.regions):
-        version = 22
-    return {"version": version, "title": worksheet.title, "settings": settings, "regions": regions()}
+    return {"version": SCHEMA_VERSION, "title": worksheet.title, "settings": settings, "regions": regions()}
 
 
 def _checked_projection(worksheet: Worksheet) -> Node:

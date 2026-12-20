@@ -31,6 +31,44 @@ def _is_text(node: Editable) -> bool:
     return isinstance(node, EditNode) and node.kind in (Kind.NAME, Kind.NUMBER, *_UNIT_TEXT)
 
 
+def leaf_cursor(node: Editable, cursor: Cursor) -> Cursor:
+    if cursor.position in (Position.BEFORE, Position.AFTER):
+        if isinstance(node, Placeholder):
+            return Cursor(cursor.address, Position.SLOT)
+        if node.kind in (Kind.NAME, Kind.NUMBER):
+            return Cursor(cursor.address, Position.TEXT, len(node.token) if cursor.position == Position.AFTER else 0)
+    return cursor
+
+
+def editing_context(tree: Editable, cursor: Cursor) -> Cursor:
+    """Find the editable position behind an ordinary inline boundary."""
+    node = get_at(tree, cursor.address)
+    if cursor.position in (Position.BEFORE, Position.AFTER):
+        editable = leaf_cursor(node, cursor)
+        if editable is not cursor:
+            return editable
+        if node.kind == Kind.UNIT and _is_text(child := node.children[0]):
+            return _at_edge(child, (*cursor.address, 0), right=cursor.position == Position.AFTER)
+        if (node.kind in (Kind.COMPARISON, Kind.ASSIGNMENT, Kind.DEFINITION, Kind.RANGE)
+                or node.kind == Kind.BINARY and node.token not in ("/", "^")):
+            right = cursor.position == Position.AFTER
+            index = len(node.children) - 1 if right else 0
+            child = node.children[index]
+            # Keep the trailing deletion stop for an unfinished operator. Leading
+            # aliases still have the root edge or the empty operand for deletion.
+            incomplete = isinstance(child, Placeholder) or (
+                node.kind != Kind.DEFINITION and isinstance(node.children[0], Placeholder)
+            )
+            if not right or not incomplete:
+                return editing_context(tree, _at_edge(child, (*cursor.address, index), right))
+        # A leading result marker wraps a statement; neither boundary is an operand.
+        if (node.kind == Kind.RESULT and cursor.position == Position.BEFORE
+                and isinstance(node.children[0], EditNode)
+                and node.children[0].kind in (Kind.ASSIGNMENT, Kind.DEFINITION, Kind.UNIT_DEFINITION)):
+            return editing_context(tree, Cursor((*cursor.address, 0), Position.BEFORE))
+    return cursor
+
+
 def parameters_edge(definition: EditNode, address: Address, *, right: bool) -> Cursor:
     # Attach the closing edge to the body path, immediately before the body itself.
     if right:

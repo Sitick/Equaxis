@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import zip_longest
@@ -12,11 +13,11 @@ from PySide6.QtGui import QFont, QFontMetricsF, QPaintDevice, QPainterPath, QTex
 
 from equaxis.engine import Diagnostic, EngineError, IsolatedResult
 from equaxis.engine.ast import DERIVATIVE_ARITY, AttachUnit, Binary, Comparison, DerivativeNotation, Factorial, IndexExpression, MatrixLiteral, Statement, Unary, RangeExpression
-from equaxis.engine.isolated import PresentationKind
 from equaxis.engine.limits import DEFAULT_LIMITS
-from equaxis.engine.matrix_display import VectorOrientation
-from equaxis.engine.presentation import NumberPart, NumericPresentation, UnitPresentation
-from equaxis.engine.vector_presentation import VectorPreview
+from equaxis.engine.matrix_display import VectorOrientation, vertical_vector
+from equaxis.engine.presentation import (
+    NumberPart, NumericPresentation, PresentationKind, UnitPresentation, VectorPreview, formatted_number_parts,
+)
 from equaxis.units.parser import parse_unit_syntax
 from equaxis.engine.serializer import inline_needs_group
 from equaxis.units.constants import BUILTIN_CONSTANTS
@@ -39,7 +40,7 @@ class Stroke:
     width: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Placement:
     box: LayoutBox
     x: float
@@ -74,7 +75,7 @@ class CellLayout:
         return self.placement.y + self.placement.box.baseline
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LayoutBox:
     kind: str
     width: float
@@ -109,6 +110,7 @@ class _Style:
     em: float = field(init=False)
     axis_offset: float = field(init=False)
     stroke: float = field(init=False)
+    glyphs: dict[str, LayoutBox] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         em = self.metrics.height()
@@ -140,11 +142,27 @@ def layout_expression(node: Statement, font: QFont, device: QPaintDevice | None 
 def layout_editable(node: Editable, font: QFont, device: QPaintDevice | None = None, *,
                     edit_units: Address | None = None) -> LayoutBox:
     """Use the same layout for a formula with missing operands or draft text."""
-    if (issue := _limit_issue(node, DEFAULT_LIMITS)) is not None:
-        raise EngineError(Diagnostic(issue.code, issue.message))
     layout = _Layout(device, {}, edit_units=edit_units)
-    box = layout.build(node, layout.style(font), ())
-    return replace(box, unit_aliases=layout.unit_aliases) if layout.unit_aliases else box
+    return layout.editable(node, layout.style(font))
+
+
+def source_layout_builder(font: QFont):
+    """Reuse font metrics and shaped tokens while laying out one worksheet."""
+    layout = _Layout(None, {})
+    style = layout.style(font)
+
+    def build(node: Editable) -> LayoutBox:
+        # Unique identifiers and numbers should not grow the shaping cache
+        # for the entire sheet. Retained LayoutBox values are immutable.
+        if len(layout._text_boxes) >= 512:
+            layout._text_boxes.clear()
+        return layout.editable(node, style)
+
+    return build
+
+
+def layout_text_fragment(text: str, font: QFont) -> LayoutBox:
+    return _text(text, _Layout(None, {}).style(font))
 
 
 def layout_calculus_operator(
@@ -233,17 +251,12 @@ def _result_matrix(
 ) -> LayoutBox:
     if preview is not None:
         edge = len(cells) // 2
-        vertical = orientation == VectorOrientation.VERTICAL or (
-            orientation == VectorOrientation.BY_SHAPE and preview.cols == 1
-        )
+        vertical = vertical_vector(preview.cols, orientation)
         ellipsis = _text("⋮" if vertical else "…", layout.upright(style))
         cells = (*cells[:edge], ellipsis, *cells[edge:])
         rows, cols = (len(cells), 1) if vertical else (1, len(cells))
     elif min(rows, cols) == 1 < max(rows, cols):
-        if orientation == VectorOrientation.VERTICAL:
-            rows, cols = len(cells), 1
-        elif orientation == VectorOrientation.HORIZONTAL:
-            rows, cols = 1, len(cells)
+        rows, cols = (len(cells), 1) if vertical_vector(cols, orientation) else (1, len(cells))
     box = _matrix(rows, cols, cells, style)
     if preview is not None:
         # The ellipsis is painted but has no element index in the result.
@@ -288,6 +301,13 @@ class _Layout:
         self._scripts: dict[tuple[int, float], tuple[_Style, _Style]] = {}
         self._text_boxes: dict[tuple[int, str], LayoutBox] = {}
 
+    def editable(self, node: Editable, style: _Style) -> LayoutBox:
+        if (issue := _limit_issue(node, DEFAULT_LIMITS)) is not None:
+            raise EngineError(Diagnostic(issue.code, issue.message))
+        self.unit_aliases = None
+        box = self.build(node, style, ())
+        return replace(box, unit_aliases=self.unit_aliases) if self.unit_aliases else box
+
     def style(self, font: QFont) -> _Style:
         font = QFont(font)
         metrics = QFontMetricsF(font, self.device) if self.device is not None else QFontMetricsF(font)
@@ -328,24 +348,8 @@ class _Layout:
         return _with_unit(value, self.result_unit(unit, style), style)
 
     def formatted_number(self, text: str, kind: PresentationKind | None, style: _Style) -> LayoutBox:
-        # Dimensionless results carry the formatter's text in the worker reply.
-        if kind == PresentationKind.COMPLEX and text.endswith("i"):
-            real = None
-            imaginary = text[:-1]
-            for separator, sign in ((" - ", "-"), (" + ", "")):
-                if separator in imaginary:
-                    real_text, imaginary = imaginary.split(separator, 1)
-                    real = _number_part(real_text)
-                    imaginary = sign + imaginary
-                    break
-            compact = not imaginary.endswith("*")
-            implicit = imaginary in ("", "-")
-            part = _number_part(imaginary + "1" if implicit else imaginary.removesuffix("*"))
-            return self.number(NumericPresentation(real, part, compact, implicit), style)
-        if kind == PresentationKind.FRACTION or (
-            kind in (PresentationKind.REAL, PresentationKind.COMPLEX) and "e" in text
-        ):
-            return self.number(NumericPresentation(_number_part(text)), style)
+        if (number := formatted_number_parts(text, kind)) is not None:
+            return self.number(number, style)
         return _numeral(text, style)
 
     def number(self, number: NumericPresentation, style: _Style) -> LayoutBox:
@@ -755,7 +759,7 @@ class _Layout:
         key = id(style), display
         if key in self._text_boxes:
             return self._text_boxes[key]
-        box = _text(display, style)
+        box = _measure_text(display, style)
         assert box.text is not None
         offsets = _caret_offsets(display, style.font, box.text.x, self.device)
         box = replace(box, text=replace(box.text, caret_offsets=offsets))
@@ -773,13 +777,20 @@ def _inline(parent: EditNode, index: int, box: LayoutBox, style: _Style) -> Layo
     return box
 
 
-def region_at(layout: LayoutBox, address: Address) -> QRectF | None:
+def walk_layout(layout: LayoutBox, *, right_first: bool = False) -> Iterator[tuple[LayoutBox, float, float]]:
+    """Visit boxes with their accumulated offsets, starting at the root."""
     pending = [(layout, 0.0, 0.0)]
     while pending:
         box, x, y = pending.pop()
+        yield box, x, y
+        children = box.children if right_first else reversed(box.children)
+        pending.extend((child.box, x + child.x, y + child.y) for child in children)
+
+
+def region_at(layout: LayoutBox, address: Address) -> QRectF | None:
+    for box, x, y in walk_layout(layout, right_first=True):
         if box.address == address:
             return box.rect.translated(x, y)
-        pending.extend((child.box, x + child.x, y + child.y) for child in box.children)
     return None
 
 
@@ -867,6 +878,17 @@ def _placeholder(style: _Style, *, label: str | None = None) -> LayoutBox:
 
 
 def _text(text: str, style: _Style) -> LayoutBox:
+    if text in style.glyphs:
+        return style.glyphs[text]
+    box = _measure_text(text, style)
+    # Most entries are recurring operators and labels. Do not retain all
+    # distinct strings from a long vector or a worksheet.
+    if len(style.glyphs) < 128:
+        style.glyphs[text] = box
+    return box
+
+
+def _measure_text(text: str, style: _Style) -> LayoutBox:
     metrics = style.metrics
     ink = metrics.tightBoundingRect(text)
     left = min(0.0, ink.left())
@@ -888,12 +910,6 @@ def _numeral(text: str, style: _Style) -> LayoutBox:
     if text.startswith("-"):
         text = _OPERATOR_TEXT["-"] + text[1:]
     return _text(text, style)
-
-
-def _number_part(text: str) -> NumberPart:
-    coefficient, _, denominator = text.partition("/")
-    coefficient, _, exponent = coefficient.partition("e")
-    return NumberPart(coefficient, denominator or None, exponent or None)
 
 
 def _prefix(operator: str, operand: LayoutBox, style: _Style) -> LayoutBox:

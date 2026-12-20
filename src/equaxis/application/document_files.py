@@ -2,17 +2,21 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
+from importlib import import_module
 import os
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
-from equaxis.document_io import DocumentError, DocumentErrorCode as Code, load_file
+from equaxis.document_io import DocumentError, DocumentErrorCode as Code
 from equaxis.document_io.loader import file_revision, load_file_versioned
 from equaxis.document_io.writer import save_file_versioned
 from equaxis.worksheet.calculation import ResultPhase
+from equaxis.worksheet.plot import PlotRegion
+from equaxis.worksheet.view import prepare_formula_layouts
 from .document_recovery import DocumentRecovery
 
 if TYPE_CHECKING:
@@ -23,6 +27,8 @@ if TYPE_CHECKING:
 _FILTER = "Документы Equaxis (*.eqx);;Все файлы (*)"
 _PDF_FILTER = "Документы PDF (*.pdf)"
 _RECENT = "application/files/recent"
+_BATCHED_OPEN_REGIONS = 512
+_OPENING = "Открытие документа…"
 _ERRORS = {
     Code.FILE_NOT_FOUND: "Файл не найден",
     Code.ACCESS_DENIED: "Нет доступа к файлу",
@@ -34,6 +40,11 @@ _ERRORS = {
     Code.RESOURCE_LIMIT: "Превышен предел формата",
     Code.REPLACE_ERROR: "Не удалось атомарно заменить файл",
 }
+
+
+def _load_for_display(path: Path):
+    document, revision = load_file_versioned(path)
+    return document, revision, prepare_formula_layouts(document)
 
 
 def _absolute(path: str | Path) -> Path:
@@ -72,6 +83,10 @@ class DocumentFiles(QObject):
         self.revision = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="equaxis-file")
         self._future: Future | None = None
+        self._scene_job = None
+        self._scene_timer = QTimer(self)
+        self._scene_timer.setSingleShot(True)
+        self._scene_timer.timeout.connect(self._build_scene_batch)
         self._poll = QTimer(self)
         self._poll.setInterval(20)
         self._poll.timeout.connect(self._receive)
@@ -85,7 +100,7 @@ class DocumentFiles(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._future is not None
+        return self._future is not None or self._scene_job is not None
 
     def title_changed(self) -> None:
         title = self.path.name if self.path is not None else self.window.document.title
@@ -124,6 +139,9 @@ class DocumentFiles(QObject):
             complete(None, error)
         else:
             complete(result, None)
+        self._resume_close()
+
+    def _resume_close(self) -> None:
         if self._deferred_close and not self.busy:
             self._deferred_close = False
             QTimer.singleShot(0, self.window, self.window.close)
@@ -192,8 +210,8 @@ class DocumentFiles(QObject):
             return
         path = _absolute(path)
         session = self.window.session
-        self._start(partial(load_file_versioned, path),
-                    partial(self._opened, path, session, recent, new_window, finished), "Открытие документа…")
+        self._start(partial(_load_for_display, path),
+                    partial(self._opened, path, session, recent, new_window, finished), _OPENING)
 
     def _opened(self, path, session, recent, new_window, finished, result, error) -> None:
         if self.window.session is not session:
@@ -209,13 +227,60 @@ class DocumentFiles(QObject):
             if finished is not None:
                 finished()
             return
-        if new_window:
-            document, revision = result
-            self._remember(path)
-            self.window.new_document_window(document=document, path=path, revision=revision)
-            if finished is not None:
-                finished()
+        document, revision, layouts = result
+        def loaded(prepared_scene=None, *, error=None) -> None:
+            if self.window.session is not session:
+                return
+            if error is not None:
+                self._show_error("Не удалось открыть документ", error)
+                if finished is not None:
+                    finished()
+            elif new_window:
+                self._remember(path)
+                self.window.new_document_window(document=document, path=path, revision=revision, formula_layouts=layouts)
+                if finished is not None:
+                    finished()
+            else:
+                self._confirm_replacement(path, document, revision, layouts, finished, prepared_scene)
+
+        cold_plot = ("numpy" not in sys.modules and
+                     any(isinstance(region, PlotRegion) for region in document.regions))
+        batched_scene = not new_window and len(document.regions) >= _BATCHED_OPEN_REGIONS
+        if not (batched_scene or cold_plot):
+            loaded()
             return
+        builder = self.window.view.prepare_scene(document, layouts) if batched_scene else None
+        if cold_plot:
+            # Keep both imports on the Qt thread for PySide's import hooks,
+            # with a turn of the event loop before PyQtGraph and plot creation.
+            try:
+                import_module("numpy")
+            except ImportError as error:
+                loaded(error=error)
+                return
+        self._scene_job = builder, loaded
+        self._set_busy(True)
+        self.window.statusBar().showMessage(_OPENING)
+        self._scene_timer.start(0)
+
+    def _build_scene_batch(self) -> None:
+        builder, loaded = self._scene_job
+        error = None
+        try:
+            prepared = next(builder) if builder is not None else None
+        except Exception as failure:
+            prepared, error = None, failure
+        else:
+            if builder is not None and prepared is None:
+                self._scene_timer.start(0)
+                return
+        self._scene_job = None
+        self._set_busy(False)
+        self.window.statusBar().clearMessage()
+        loaded(prepared, error=error)
+        self._resume_close()
+
+    def _confirm_replacement(self, path, document, revision, layouts, finished, prepared_scene) -> None:
         baseline = self.revision
 
         def apply() -> None:
@@ -223,7 +288,7 @@ class DocumentFiles(QObject):
                 # Saving this same file from the confirmation changed what Open should read.
                 self.open(path, finished=finished)
             else:
-                self._replace(path, *result)
+                self._replace(path, document, revision, formula_layouts=layouts, prepared_scene=prepared_scene)
                 self._remember(path)
                 if finished is not None:
                     finished()
@@ -231,18 +296,21 @@ class DocumentFiles(QObject):
 
     def open_example(self, path: Path) -> None:
         if not self.busy:
-            self._start(partial(load_file, path), self._example_opened, "Открытие примера…")
+            self._start(partial(_load_for_display, path), self._example_opened, "Открытие примера…")
 
-    def _example_opened(self, document, error) -> None:
+    def _example_opened(self, result, error) -> None:
         if error is not None:
             self._show_error("Не удалось открыть пример", error)
             return
-        self.window.new_document_window(document=document)
+        document, _, layouts = result
+        self.window.new_document_window(document=document, formula_layouts=layouts)
 
-    def _replace(self, path, document, revision, *, recovered: bool = False) -> None:
+    def _replace(self, path, document, revision, *, recovered: bool = False,
+                 formula_layouts=None, prepared_scene=None) -> None:
         self.recovery.reset()
         self.path, self.revision = path, revision
-        self.window.replace_document(document, recovered=recovered)
+        self.window.replace_document(document, recovered=recovered, formula_layouts=formula_layouts,
+                                     prepared_scene=prepared_scene)
         self.title_changed()
 
     def _save_dialog(self, title: str, suggested: str, file_filter: str, *, parent=None) -> str:
@@ -257,7 +325,7 @@ class DocumentFiles(QObject):
     def _print_state(self) -> tuple:
         controller = self.window.calculation.controller
         return (self.window.document, controller, controller.revision, controller.cache_request,
-                controller.active, controller.phase, controller.last_reply)
+                controller.active, controller.phase, controller.last_reply.tag if controller.last_reply is not None else None)
 
     def _prepare_print(self) -> "PrintDocument":
         document = self.window.view.print_snapshot(self.window.document)

@@ -1,10 +1,14 @@
 """Missing mathematical values, distinct from all numerical values."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from equaxis.units.definitions import UnitKind
 from equaxis.units.dimensions import Dimension
-from equaxis.units.values import Unit
+if TYPE_CHECKING:
+    from equaxis.units.values import Unit
 
 
 @dataclass(frozen=True, slots=True)

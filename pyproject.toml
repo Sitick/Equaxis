@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "equaxis"
-version = "0.12.1"
+version = "1.0.0"
 description = "Engineering worksheet with a native mathematics editor"
 license = "LicenseRef-Equaxis-GPL-3.0-only-with-MSVC-Runtime-Exception"
 license-files = ["LICENSE", "LICENSE-EXCEPTION.txt"]
@@ -26,4 +26,4 @@ equaxis = ["resources/*.ico", "resources/*.png", "resources/*.md", "resources/he
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
-markers = ["file_dialogs: exercise file command decisions without the legacy teardown default"]
+markers = ["file_dialogs: exercise save, discard and cancel decisions for file commands"]

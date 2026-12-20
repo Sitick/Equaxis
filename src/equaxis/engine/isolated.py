@@ -6,26 +6,28 @@ import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, replace
-from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
 
+from equaxis._json_validation import check_depth, unique_fields
 from .ast import AttachUnit, MatrixLiteral, Name, Span
 from .diagnostics import Diagnostic, EngineError
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH, UnitKind, check_kind_dimension, normalize_unit_name
 from equaxis.units.dimensions import Dimension, MAX_DIMENSION_DENOMINATOR, MAX_DIMENSION_NUMERATOR
 from equaxis.units.parser import MAX_UNIT_DEPTH
 
-from .formatting import _quantity_number_text, matrix_text
 from .limits import DEFAULT_LIMITS, EvaluationLimits, check_source, calculation_limits, check_matrix_size
-from .matrix_display import CellPositions, MAX_CELL_COORDINATE
-from .presentation import NumericPresentation, QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, decode_number, decode_unit
+from .matrix_display import MAX_CELL_COORDINATE
+from .presentation import (
+    VECTOR_PREVIEW_EDGE, CatalogUnit, DefinitionIssue, IsolatedResult, IsolatedStatus,
+    MatrixCellPresentation, MatrixPresentation, NumericPresentation, PresentationKind,
+    QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, UnitPresentation,
+    decode_number, decode_unit, matrix_text, quantity_number_text,
+)
 from .serializer import serialize
-from .series import SERIES_NOTICE
 from .settings import CalculationSettings, DisplaySettings
-from .symbolic_presentation import FORMAL_EXPRESSION_NOTICE, SymbolicPresentation, parse_symbolic_presentation
-from .symbolic_transformations import TRANSFORMATION_NOTICE
-from .vector_presentation import VECTOR_PREVIEW_EDGE, VectorPreview, decode_preview
+from .symbolic_presentation import parse_symbolic_presentation
+from .vector_presentation import decode_preview
 
 
 MAX_ISOLATED_REPLY_BYTES = 512 * 1024
@@ -33,155 +35,6 @@ PROTOCOL_VERSION = 1
 _CELL_TEXT = re.compile(r"[0-9ei+*/ .,-]+")
 _NUMERATOR = re.compile(r"-?[0-9]+")
 _DENOMINATOR = re.compile(r"[1-9][0-9]*")
-
-
-class IsolatedStatus(StrEnum):
-    VALUE = "value"
-    DEFINITION = "definition"
-    ERROR = "error"
-    TIMEOUT = "timeout"
-    FORMAT_ERROR = "format_error"
-
-
-class PresentationKind(StrEnum):
-    SYMBOLIC = "symbolic"
-    UNDEFINED = "undefined"
-    REAL = "real"
-    COMPLEX = "complex"
-    BOOLEAN = "boolean"
-    FRACTION = "fraction"
-    MATRIX = "matrix"
-    QUANTITY = "quantity"
-    QUANTITY_MATRIX = "quantity_matrix"
-    VECTOR_PREVIEW = "vector_preview"
-
-
-@dataclass(frozen=True)
-class DefinitionIssue:
-    line: int
-    diagnostic: Diagnostic
-
-
-@dataclass(frozen=True)
-class MatrixCellPresentation:
-    text: str
-    kind: PresentationKind
-    fraction: tuple[str, str] | None = None
-
-
-@dataclass(frozen=True)
-class MatrixPresentation:
-    rows: int
-    cols: int
-    cells: tuple[MatrixCellPresentation, ...]
-
-
-@dataclass(frozen=True)
-class CatalogUnit:
-    name: str
-    dimension: Dimension
-    kind: UnitKind
-    scale: float | None = None
-
-
-@dataclass(frozen=True)
-class IsolatedResult:
-    text: str | None = None
-    diagnostic: Diagnostic | None = None
-    status: IsolatedStatus = IsolatedStatus.VALUE
-    kind: PresentationKind | None = None
-    fraction: tuple[str, str] | None = None
-    definition_issue: DefinitionIssue | None = None
-    matrix: MatrixPresentation | None = None
-    quantity: QuantityPresentation | None = None
-    quantity_matrix: QuantityMatrixPresentation | None = None
-    dimension: Dimension | None = None
-    custom_units: tuple[CatalogUnit, ...] = ()
-    active_unit: str | None = None
-    unit_issue: Diagnostic | None = None
-    request_id: int | None = None
-    vector_preview: VectorPreview | None = None
-    approximate: bool = False
-    constant_id: str | None = None
-    symbolic: SymbolicPresentation | None = None
-    matrix_default_unit: str | None = None
-    discarded_cell_units: CellPositions = ()
-
-    @property
-    def vector_shape(self) -> tuple[int, int] | None:
-        if self.vector_preview is not None:
-            return self.vector_preview.rows, self.vector_preview.cols
-        matrix = self.matrix or self.quantity_matrix
-        if self.symbolic is not None:
-            expression = self.symbolic.expression
-            if isinstance(expression, AttachUnit):
-                expression = expression.operand
-            if isinstance(expression, MatrixLiteral):
-                matrix = expression
-        if matrix is not None and min(matrix.rows, matrix.cols) == 1 < max(matrix.rows, matrix.cols):
-            return matrix.rows, matrix.cols
-        return None
-
-    def matrix_cell_at(self, index: int) -> tuple[tuple[int, int], str] | None:
-        """Return the document position and displayed unit of a visible cell."""
-        quantity = self.vector_preview.quantity_sample if self.vector_preview is not None else self.quantity_matrix
-        if quantity is not None:
-            matrix = quantity
-            if not 0 <= index < len(matrix.cells):
-                return None
-            unit = matrix.common_unit or matrix.cells[index].unit
-            source = unit.source if unit is not None else ""
-        elif self.symbolic is not None:
-            expression = self.symbolic.expression
-            common = expression.unit.source if isinstance(expression, AttachUnit) else ""
-            matrix = expression.operand if common else expression
-            if not isinstance(matrix, MatrixLiteral) or not 0 <= index < len(matrix.elements):
-                return None
-            cell = matrix.elements[index]
-            source = common or (cell.unit.source if isinstance(cell, AttachUnit) else "")
-        else:
-            return None
-        cols = matrix.cols
-        if (preview := self.vector_preview) is not None:
-            cols = preview.cols
-            if index >= VECTOR_PREVIEW_EDGE:
-                index += preview.rows * cols - 2 * VECTOR_PREVIEW_EDGE
-        return divmod(index, cols), source
-
-    @property
-    def symbolic_notice(self) -> str:
-        if self.symbolic is not None and self.symbolic.has_dimensional_coordinates:
-            return "Свободная размерная переменная показана как отношение к единице. Для переноса скопируйте исходную формулу."
-        if self.symbolic is not None and self.symbolic.taylor:
-            return SERIES_NOTICE
-        if self.symbolic is not None and self.symbolic.transformed:
-            return TRANSFORMATION_NOTICE
-        return (FORMAL_EXPRESSION_NOTICE if self.symbolic is not None
-                and (self.symbolic.has_free_symbols or self.symbolic.formal) else "")
-
-    @property
-    def missing_elements_text(self) -> str:
-        if self.vector_preview is not None:
-            count = self.vector_preview.undefined_count
-            size = self.vector_preview.rows * self.vector_preview.cols
-        elif self.matrix is not None:
-            size = len(self.matrix.cells)
-            count = sum(cell.kind == PresentationKind.UNDEFINED for cell in self.matrix.cells)
-        elif self.quantity_matrix is not None:
-            size = len(self.quantity_matrix.cells)
-            count = sum(cell.number.undefined for cell in self.quantity_matrix.cells)
-        elif self.symbolic is not None:
-            expression = self.symbolic.expression
-            if isinstance(expression, AttachUnit):
-                expression = expression.operand
-            if not isinstance(expression, MatrixLiteral):
-                return ""
-            cells = expression.elements
-            size = len(cells)
-            count = sum((cell.operand if isinstance(cell, AttachUnit) else cell) == Name("undefined") for cell in cells)
-        else:
-            return ""
-        return f"Элементов: {size}\nНе определено: {count}" if count else ""
 
 
 @dataclass(frozen=True)
@@ -390,7 +243,7 @@ def _decode_quantity(data: object, text: str, limits: EvaluationLimits) -> Quant
     if unit is None and kind != UnitKind.LINEAR:
         raise ValueError("Quantity kind requires a unit")
     symbol = unit.source if unit is not None else ""
-    _check_quantity_text(text, _quantity_number_text(number, symbol) + symbol)
+    _check_quantity_text(text, quantity_number_text(number, symbol) + symbol)
     return QuantityPresentation(number, unit, kind)
 
 
@@ -406,7 +259,7 @@ def _decode_quantity_matrix(data: object, text: str | None, limits: EvaluationLi
         number = NumericPresentation(None) if cell[0] == "undefined" else decode_number(cell[0], remaining)
         unit = decode_unit(cell[1])
         symbol = unit.source if unit is not None else suffix
-        value = _quantity_number_text(number, symbol)
+        value = quantity_number_text(number, symbol)
         if unit is not None:
             if "/" in value and not value.startswith("("):
                 value = f"({value})"
@@ -424,31 +277,11 @@ def _decode_quantity_matrix(data: object, text: str | None, limits: EvaluationLi
 
 
 def _check_reply_depth(payload: str) -> None:
-    depth = 0
-    quoted = escaped = False
-    for char in payload:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "[{":
-            depth += 1
-            if depth > MAX_UNIT_DEPTH + 12:
-                raise ValueError("Isolated reply nesting exceeds limits")
-        elif char in "]}":
-            depth -= 1
+    check_depth(payload, MAX_UNIT_DEPTH + 12, ValueError("Isolated reply nesting exceeds limits"))
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate fields in isolated reply")
-    return result
+    return unique_fields(pairs, "Duplicate fields in isolated reply")
 
 
 def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = DEFAULT_LIMITS) -> IsolatedResult:
@@ -490,7 +323,7 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
     if constant_id is not None:
         from equaxis.units.constants import BUILTIN_CONSTANTS
         if (not isinstance(constant_id, str) or constant_id not in BUILTIN_CONSTANTS
-                or BUILTIN_CONSTANTS[constant_id].unit is not None
+                or BUILTIN_CONSTANTS[constant_id].unit_source is not None
                 or status != IsolatedStatus.VALUE or kind not in (PresentationKind.REAL, PresentationKind.COMPLEX)
                 or approximate):
             raise ValueError("Invalid exact constant identifier")
@@ -610,8 +443,7 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
     display_unit = scalar_presentation.unit if scalar_presentation is not None else (
         matrix_presentation.common_unit if matrix_presentation is not None else preview.unit if preview else None
     )
-    from equaxis.units.parser import parse_unit, parse_unit_syntax
-    from .presentation import UnitPresentation
+    from equaxis.units.parser import parse_unit_syntax, unit_signature
     matrix_default_unit = reply.get("matrix_default_unit")
     if matrix_default_unit is not None:
         if display_dimension is None or not (
@@ -625,7 +457,7 @@ def decode_isolated_result(payload: str | bytes, *, limits: EvaluationLimits = D
         if not isinstance(matrix_default_unit, str):
             raise ValueError("Invalid default matrix display unit")
         try:
-            if display_dimension.is_dimensionless and parse_unit(matrix_default_unit).kind is not UnitKind.ANGLE:
+            if display_dimension.is_dimensionless and unit_signature(matrix_default_unit)[1] is not UnitKind.ANGLE:
                 raise ValueError("Invalid default angular matrix display unit")
             display_unit = UnitPresentation.from_syntax(parse_unit_syntax(matrix_default_unit))
         except EngineError as error:

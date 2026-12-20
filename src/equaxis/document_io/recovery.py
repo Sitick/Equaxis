@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from stat import S_ISREG
 
+from equaxis._json_validation import unique_fields
 from equaxis.worksheet import Worksheet
 
 from .atomic import atomic_write
@@ -41,10 +42,7 @@ def _invalid(message: str) -> DocumentError:
 
 
 def _unique(items):
-    result = dict(items)
-    if len(result) != len(items):
-        raise ValueError("Повторяющееся поле")
-    return result
+    return unique_fields(items, "Повторяющееся поле")
 
 
 def _parse_metadata(raw: bytes | bytearray, path: Path) -> RecoveryMetadata:
@@ -123,7 +121,16 @@ def load_recovery(path: Path) -> tuple[RecoveryMetadata, Worksheet]:
     end = raw.find(b"\n", 0, _HEADER_LIMIT + 1)
     if end < 0:
         raise _invalid("Ожидался заголовок восстановления")
-    return _parse_metadata(raw[:end], path), load_bytes(raw[end + 1:])
+    metadata = _parse_metadata(raw[:end], path)
+    try:
+        return metadata, load_bytes(raw[end + 1:])
+    except DocumentError as error:
+        if error.code != Code.UNSUPPORTED_VERSION:
+            raise
+        raise DocumentError(error.code,
+                            "Копия восстановления использует неподдерживаемую схему EQX. "
+                            "Восстановите лист в версии Equaxis, создавшей копию, и сохраните его как EQX.",
+                            path=error.path, line=error.line, column=error.column) from error
 
 
 def save_recovery(worksheet: Worksheet, metadata: RecoveryMetadata, path: Path) -> None:

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from decimal import Decimal
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import sympy as sp
 from mpmath.libmp import prec_to_dps
@@ -15,18 +15,12 @@ from .context import BooleanValue, MatrixValue, QuantityMatrixValue, QuantityVal
 from .diagnostics import Diagnostic, EngineError
 from .limits import (
     EvaluationBudget, EvaluationLimits, check_decimal_scale, check_matrix_size, check_number, check_output_length,
-    check_precision, decimal_digits,
+    check_precision, decimal_digits, integer_text,
 )
 from .numerics import approximate_number
-from .presentation import NumberPart, NumericPresentation
+from .presentation import NumberPart, NumericPresentation, matrix_text, quantity_number_text
 from .settings import CalculationSettings, ComputationMode, DisplaySettings
 from .undefined import UndefinedValue
-
-
-def _integer_text(value: int, max_length: int) -> str:
-    # Decimal(int) stays exact and avoids Python's limit on int-to-string conversion.
-    check_output_length(decimal_digits(abs(value)) + (value < 0), max_length)
-    return format(Decimal(value), "f")
 
 
 def _exponent(value: sp.Rational) -> int:
@@ -88,7 +82,7 @@ def _rounded_units(value: sp.Rational, places: int, limits: EvaluationLimits) ->
 
 def _decimal_text(units: int, settings: DisplaySettings, limits: EvaluationLimits) -> str:
     places = settings.decimal_places
-    digits = _integer_text(units, limits.max_output_length + places)
+    digits = integer_text(units, limits.max_output_length + places)
     if places == 0:
         return digits
     digits = digits.zfill(places + 1)
@@ -102,11 +96,11 @@ def _format_real(number: sp.Expr, settings: DisplaySettings, limits: EvaluationL
     check_number(number, limits)
     mode, places = settings.number_format, settings.decimal_places
     if mode == "fraction" and isinstance(number, sp.Rational):
-        numerator = _integer_text(int(number.p), limits.max_output_length)
+        numerator = integer_text(int(number.p), limits.max_output_length)
         if number.q == 1:
             return NumberPart(numerator), not number
         available = limits.max_output_length - len(numerator) - 1
-        return NumberPart(numerator, denominator=_integer_text(int(number.q), available)), False
+        return NumberPart(numerator, denominator=integer_text(int(number.q), available)), False
 
     check_precision(places, limits)
     value = _as_rational(number, settings, limits)
@@ -202,17 +196,12 @@ def _automatic_unit(dimension, kind, numbers, settings, limits, budget=None):
     return SI_REGISTRY.engineering_display_unit(unit, exponent, budget=budget)
 
 
-def _quantity_number_text(number: NumericPresentation, symbol: str) -> str:
-    text = number.text
-    return f"({text})" if symbol and number.imaginary is not None else text
-
-
 def _format_quantity(
     value: QuantityValue, settings: DisplaySettings, limits: EvaluationLimits,
     budget: EvaluationBudget | None = None,
 ) -> tuple[str, NumericPresentation, str]:
     number, symbol = _quantity_parts(value, settings, limits, budget)
-    text = _quantity_number_text(number, symbol)
+    text = quantity_number_text(number, symbol)
     result = f"{text} {symbol}" if symbol else text
     check_output_length(len(result), limits.max_output_length)
     return result, number, symbol
@@ -300,7 +289,7 @@ def _format_quantity_matrix(
                 significant_digits=metadata.significant_digits, settings=value.settings, limits=limits,
             )
             presentation, symbol = _quantity_parts(quantity, settings, limits, budget)
-            text = _quantity_number_text(presentation, symbol)
+            text = quantity_number_text(presentation, symbol)
         if not suffix and symbol:
             if "/" in text and not text.startswith("("):
                 text = f"({text})"
@@ -355,16 +344,6 @@ def _format_matrix_cells(
         check_output_length(length, limits.max_output_length)
         cells.append(text)
     return tuple(cells)
-
-
-def matrix_text(cols: int, cells: Sequence[str], separator: str) -> str:
-    if cols == 1:
-        return "[" + separator.join(cells) + "]"
-    rows = (
-        "[" + separator.join(cells[start:start + cols]) + "]"
-        for start in range(0, len(cells), cols)
-    )
-    return "[" + separator.join(rows) + "]"
 
 
 def _format_checked_parts(

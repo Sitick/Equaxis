@@ -1,5 +1,7 @@
 """Per-expression resource limits and checks independent of the evaluator."""
 
+from __future__ import annotations
+
 import operator
 import re
 from collections.abc import Callable, Iterator
@@ -8,9 +10,7 @@ from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 from math import gcd
 from types import MappingProxyType
-from typing import NoReturn
-
-import sympy as sp
+from typing import TYPE_CHECKING, NoReturn
 
 from .ast import (
     Assignment, AttachUnit, Binary, Call, Comparison, ConstantReference, ConvertUnit, Derivative, DiscreteRange, Integral, Limit, Factorial, FunctionDefinition, Group,
@@ -18,8 +18,12 @@ from .ast import (
     Vectorize,
 )
 from .diagnostics import Diagnostic, EngineError
-from .prepared import PreparedExpressions
 from .settings import CalculationSettings, FORMULA_OPERATIONS
+
+if TYPE_CHECKING:
+    import sympy as sp
+
+    from .prepared import PreparedExpressions
 
 
 @dataclass(frozen=True)
@@ -206,6 +210,12 @@ def check_output_length(length: int, maximum: int, span: Span | None = None) -> 
         fail_limit("output_limit_exceeded", "Превышена допустимая длина результата", span)
 
 
+def integer_text(value: int, max_length: int) -> str:
+    # Decimal(int) stays exact and avoids Python's limit on int-to-string conversion.
+    check_output_length(decimal_digits(abs(value)) + (value < 0), max_length)
+    return format(Decimal(value), "f")
+
+
 def _check_bits(bits: int, limits: EvaluationLimits, span: Span | None) -> None:
     if bits > limits.max_integer_bits:
         fail_limit("numeric_limit_exceeded", "Превышен допустимый размер числового компонента", span)
@@ -227,6 +237,8 @@ def check_decimal_scale(value: int, exponent: int, limits: EvaluationLimits, spa
 
 
 def make_number(node: Number, limits: EvaluationLimits) -> sp.Rational:
+    import sympy as sp
+
     digits, scale = literal_parts(node.literal, limits, node.span)
     digits = digits.lstrip("0")
     if not digits:
@@ -248,6 +260,8 @@ def make_number(node: Number, limits: EvaluationLimits) -> sp.Rational:
 
 
 def check_number(value: object, limits: EvaluationLimits, span: Span | None = None) -> None:
+    import sympy as sp
+
     if isinstance(value, sp.Rational):
         _check_bits(max(int(value.p).bit_length(), int(value.q).bit_length()), limits, span)
     elif isinstance(value, sp.Float):
@@ -263,6 +277,8 @@ def check_number(value: object, limits: EvaluationLimits, span: Span | None = No
 
 
 def _power(base: sp.Expr, exponent: sp.Expr, limits: EvaluationLimits, span: Span | None) -> None:
+    import sympy as sp
+
     if isinstance(exponent, sp.Rational):
         numerator, denominator = abs(int(exponent.p)), int(exponent.q)
         if isinstance(base, sp.Rational) and abs(base) in (0, 1):
@@ -286,6 +302,8 @@ def check_arithmetic(
     if operation == "^":
         _power(left, right, limits, span)
         return
+    import sympy as sp
+
     if not (isinstance(left, sp.Rational) and isinstance(right, sp.Rational)):
         return
     a, b, c, d = int(left.p), int(left.q), int(right.p), int(right.q)
@@ -319,6 +337,8 @@ class EvaluationBudget:
     @property
     def prepared(self) -> PreparedExpressions:
         if self._prepared is None:
+            from .prepared import PreparedExpressions
+
             self._prepared = PreparedExpressions()
         return self._prepared
 
@@ -372,6 +392,8 @@ class EvaluationBudget:
                 # C(n, k) >= (n/k)^k. Bound the output before calculating it.
                 _check_bits(k * ((n // k).bit_length() - 1) + 1, self.limits, span)
         elif name == "round" and len(args) == 2:
+            import sympy as sp
+
             places = int(args[1])
             check_decimal_power(abs(places), self.limits, span)
             if isinstance(args[0], sp.Rational):

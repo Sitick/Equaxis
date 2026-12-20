@@ -9,8 +9,6 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
-from sympy import Rational
-
 from equaxis.engine import EngineError
 from equaxis.engine.identifiers import GREEK_LOWER, GREEK_UPPER, GREEK_VARIANTS
 from equaxis.engine.limits import DEFAULT_LIMITS
@@ -22,9 +20,8 @@ from equaxis.units.display import automatic_unit_source, base_unit_source
 from equaxis.worksheet.plot import (
     MAX_CURVES, MAX_PLOT_LABEL_LENGTH, MAX_PLOT_POINTS, CurveSeries, CurveStyle, FunctionSeries, ParametricSeries,
     PlotAppearance, PlotAxisSettings, PlotCurve, SamplingRange, VariableSeries, VectorSeries, match_curves,
-    migrate_vector_series, named_curves, sources_from_text,
+    migrate_vector_series, named_curves, parse_plot_expression, plot_parameter, sources_from_text,
 )
-from equaxis.worksheet.plot_calculation import parse_plot_expression, plot_parameter
 
 from .source_dialog import SourceEditor
 
@@ -481,6 +478,8 @@ class PlotDialog(QDialog):
             controls = self.axis_controls[key]
             if not controls.automatic.isChecked():
                 try:
+                    from sympy import Rational
+
                     old_source, new_source = self._units[key] or automatic, source or automatic
                     registry = catalog_registry(custom, for_range=True)
                     if old_source is None or new_source is None:

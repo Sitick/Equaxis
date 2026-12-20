@@ -1,9 +1,7 @@
 """Version 2 envelopes around the bounded, typed version 1 document payloads."""
 
 import json
-from .calculation_protocol import MAX_REPLY_BYTES, _unique_fields
-from equaxis.engine.limits import DEFAULT_LIMITS
-from equaxis.math_editor.clipboard import _check_json_depth
+from .calculation_protocol import MAX_REPLY_BYTES, _unique_fields, check_message_depth
 
 SESSION_VERSION = 2
 CHUNK_REGIONS = 32
@@ -18,7 +16,7 @@ def read_frame(data, maximum=MAX_REPLY_BYTES):
     if len(data) > maximum:
         raise ValueError('Session frame exceeds limit')
     source = data.decode('utf-8')
-    _check_json_depth(source, DEFAULT_LIMITS.max_ast_depth + 40, envelope_depth=1)
+    check_message_depth(source, envelope_depth=1)
     result = json.loads(source, object_pairs_hook=_unique_fields, parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v)))
     if (not isinstance(result, dict) or set(result) != {'version', 'session_id', 'kind', 'payload'}
         or type(result['version']) is not int or result['version'] != SESSION_VERSION

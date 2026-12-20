@@ -3,7 +3,7 @@
 from enum import StrEnum
 
 from equaxis.engine import EngineError
-from equaxis.engine.isolated import IsolatedStatus
+from equaxis.engine.presentation import IsolatedStatus
 from equaxis.engine.presentation_text import readable_formula, result_text
 from equaxis.math_editor.clipboard import ClipboardError, plain_expression
 from .calculation import ResultPhase

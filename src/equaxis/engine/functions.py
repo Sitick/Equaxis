@@ -1,30 +1,30 @@
 """Registry and argument contracts for built-in calls."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, cached_property, partial
+from pkgutil import resolve_name
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
-import sympy as sp
-
-from . import statistics
 from .ast import Span
 from .diagnostics import Diagnostic, EngineError, LocalMathError
 from .limits import EvaluationBudget, check_number
-from .matrix_arithmetic import MatrixArithmetic
-from .ranges import numerical_range
-from .numerics import approximate_number as approximate_number
-from .numerics import is_finite_number
 from .undefined import UndefinedValue
 
+if TYPE_CHECKING:
+    import sympy as sp
 
-Arguments = tuple[sp.Expr, ...]
+
+Arguments = tuple["sp.Expr", ...]
 Validator = Callable[[Arguments, Span | None], None]
 
 
 @dataclass(frozen=True)
 class SymbolicTransformation:
-    handler: Callable[..., sp.Expr] | None
+    _handler: str | None
     parameters: tuple[str, ...]
     title: str
 
@@ -34,7 +34,11 @@ class SymbolicTransformation:
 
     @property
     def preserves_domain(self) -> bool:
-        return self.handler is not None
+        return self._handler is not None
+
+    @cached_property
+    def handler(self) -> Callable[..., sp.Expr] | None:
+        return resolve_name(self._handler) if self._handler is not None else None
 
     @property
     def uses_outward_symbol(self) -> bool:
@@ -42,15 +46,22 @@ class SymbolicTransformation:
 
 
 SERIES_TRANSFORMATIONS = ("series", "taylor")
+MAX_TAYLOR_ORDER = 20
+SERIES_NOTICE = (
+    "Для точных данных коэффициенты сохраняют точность. Метка ≈ относится к численным значениям "
+    "при вычислении полинома. Погрешность приближения исходной функции зависит от точки. "
+    "Остаточный член O обозначает локальный порядок, без численной оценки погрешности."
+)
+TRANSFORMATION_NOTICE = "Формальное преобразование может менять область определения исходного выражения."
 
 
 SYMBOLIC_TRANSFORMATIONS = MappingProxyType({
-    "simplify": SymbolicTransformation(sp.simplify, ("выражение",), "Упростить выражение"),
-    "expand": SymbolicTransformation(sp.expand, ("выражение",), "Раскрыть скобки"),
-    "factor": SymbolicTransformation(sp.factor, ("выражение",), "Разложить на множители"),
-    "cancel": SymbolicTransformation(sp.cancel, ("выражение",), "Сократить рациональную дробь"),
-    "collect": SymbolicTransformation(sp.collect, ("выражение", "имя"), "Сгруппировать по переменной"),
-    "apart": SymbolicTransformation(sp.apart, ("выражение", "имя"), "Разложить на простые дроби"),
+    "simplify": SymbolicTransformation("sympy:simplify", ("выражение",), "Упростить выражение"),
+    "expand": SymbolicTransformation("sympy:expand", ("выражение",), "Раскрыть скобки"),
+    "factor": SymbolicTransformation("sympy:factor", ("выражение",), "Разложить на множители"),
+    "cancel": SymbolicTransformation("sympy:cancel", ("выражение",), "Сократить рациональную дробь"),
+    "collect": SymbolicTransformation("sympy:collect", ("выражение", "имя"), "Сгруппировать по переменной"),
+    "apart": SymbolicTransformation("sympy:apart", ("выражение", "имя"), "Разложить на простые дроби"),
     "subs": SymbolicTransformation(None, ("выражение", "имя", "замена"), "Подставить выражение"),
     "series": SymbolicTransformation(None, ("выражение", "имя", "центр", "порядок"),
                                      "Разложение Тейлора с обозначением порядка остаточного члена"),
@@ -61,7 +72,7 @@ SYMBOLIC_TRANSFORMATIONS = MappingProxyType({
 
 @dataclass(frozen=True)
 class BuiltinFunction:
-    handler: Callable[..., sp.Expr]
+    _handler: str | Callable[..., sp.Expr]
     min_args: int = 1
     max_args: int | None = 1
     validate: Validator | None = None
@@ -69,9 +80,15 @@ class BuiltinFunction:
     matrix_samples: bool = False
     matrix_handler: "MatrixBuiltinFunction | None" = None
 
+    @cached_property
+    def handler(self) -> Callable[..., sp.Expr]:
+        return resolve_name(self._handler) if isinstance(self._handler, str) else self._handler
+
     def check_known_arguments(self, values, number, span, budget):
         budget.consume(span, len(values))
         if self.validate is not None:
+            import sympy as sp
+
             # Validators inspect argument roles only. No replacement reaches a numeric handler.
             self.validate(tuple(sp.S.One if isinstance(value, UndefinedValue) else number(value) for value in values), span)
 
@@ -79,6 +96,10 @@ class BuiltinFunction:
         self, arguments: Arguments, span: Span | None, *, precision: int = 15,
         budget: EvaluationBudget | None = None, name: str = "", matrix_sample: bool = False,
     ) -> sp.Expr:
+        import sympy as sp
+
+        from .numerics import is_finite_number
+
         try:
             if self.matrix_samples:
                 _check_count(name, len(arguments), self.min_args, self.max_args, span)
@@ -115,24 +136,37 @@ class BuiltinFunction:
 
 @dataclass(frozen=True)
 class MatrixBuiltinFunction:
-    handler: Callable[..., sp.Expr | sp.ImmutableMatrix]
-    argument_types: tuple[type, ...]
+    _handler: str | Callable[..., sp.Expr | sp.ImmutableMatrix]
+    _argument_types: tuple[type | str, ...]
     uses_origin: bool = False
     optional_args: int = 0
 
+    @cached_property
+    def handler(self) -> Callable[..., sp.Expr | sp.ImmutableMatrix]:
+        return resolve_name(self._handler) if isinstance(self._handler, str) else self._handler
+
+    @cached_property
+    def argument_types(self) -> tuple[type, ...]:
+        return tuple(resolve_name(kind) if isinstance(kind, str) else kind for kind in self._argument_types)
+
     @property
     def min_args(self) -> int:
-        return len(self.argument_types) - self.optional_args
+        return len(self._argument_types) - self.optional_args
 
     @property
     def max_args(self) -> int:
-        return len(self.argument_types)
+        return len(self._argument_types)
 
     def calculate(
         self, arguments: tuple[object, ...], span: Span | None, *,
         precision: int, budget: EvaluationBudget, name: str, origin: int,
         argument_spans: tuple[Span | None, ...],
     ) -> sp.Expr | sp.ImmutableMatrix:
+        import sympy as sp
+
+        from .matrix_arithmetic import MatrixArithmetic
+        from .numerics import is_finite_number
+
         for index, (value, expected) in enumerate(zip(arguments, self.argument_types[:len(arguments)], strict=True), 1):
             if expected is sp.ImmutableMatrix and not isinstance(value, sp.ImmutableMatrix):
                 raise EngineError(Diagnostic("invalid_argument_type", f"{name}: аргумент {index} должен быть матрицей", span))
@@ -158,7 +192,15 @@ def _arg_arguments(arguments: Arguments, span: Span | None) -> None:
         raise LocalMathError(Diagnostic("invalid_argument_value", "Аргумент нуля не определён", span))
 
 
+def _integer(value: int) -> sp.Integer:
+    from sympy import Integer
+
+    return Integer(value)
+
+
 def _complex(real: sp.Expr, imaginary: sp.Expr) -> sp.Expr:
+    import sympy as sp
+
     return real + sp.I * imaginary
 
 
@@ -182,6 +224,8 @@ def _root_arguments(arguments: Arguments, span: Span | None) -> None:
 
 
 def _root(value: sp.Expr, degree: sp.Expr) -> sp.Expr:
+    import sympy as sp
+
     if value.is_negative is True and degree.is_odd is True:
         return sp.real_root(value, degree)
     return sp.root(value, degree)
@@ -198,7 +242,9 @@ def _round_arguments(arguments: Arguments, span: Span | None) -> None:
     _integers(arguments[1:], span)
 
 
-def _round(value: sp.Expr, digits: sp.Expr = sp.S.Zero) -> sp.Expr:
+def _round(value: sp.Expr, digits: sp.Expr | int = 0) -> sp.Expr:
+    import sympy as sp
+
     # Preserve the stored float value during scaling, including near a midpoint.
     if isinstance(value, sp.Float):
         value = sp.Rational(value)
@@ -212,19 +258,25 @@ def _round(value: sp.Expr, digits: sp.Expr = sp.S.Zero) -> sp.Expr:
 
 
 def _trunc(value: sp.Expr) -> sp.Expr:
+    import sympy as sp
+
     return sp.sign(value) * sp.floor(sp.Abs(value))
 
 
 def _log10(value: sp.Expr) -> sp.Expr:
+    import sympy as sp
+
     return sp.log(value, 10)
 
 
 def _log2(value: sp.Expr) -> sp.Expr:
+    import sympy as sp
+
     return sp.log(value, 2)
 
 
-_MATRIX = sp.ImmutableMatrix
-_SCALAR = sp.Expr
+_MATRIX = "sympy:ImmutableMatrix"
+_SCALAR = "sympy:Expr"
 POLE_FUNCTIONS = frozenset({
     "tan", "cot", "atan2", "tanh", "coth", "atanh", "acoth", "ln", "log", "log10", "log2",
 })
@@ -250,95 +302,99 @@ SYMBOLIC_FUNCTIONS = frozenset({
 
 
 FUNCTIONS = MappingProxyType({
-    "sin": BuiltinFunction(sp.sin),
-    "cos": BuiltinFunction(sp.cos),
-    "tan": BuiltinFunction(sp.tan),
-    "cot": BuiltinFunction(sp.cot),
-    "asin": BuiltinFunction(sp.asin),
-    "acos": BuiltinFunction(sp.acos),
-    "atan": BuiltinFunction(sp.atan),
-    "atan2": BuiltinFunction(sp.atan2, 2, 2, _real),
-    "acot": BuiltinFunction(sp.acot),
-    "sinh": BuiltinFunction(sp.sinh),
-    "cosh": BuiltinFunction(sp.cosh),
-    "tanh": BuiltinFunction(sp.tanh),
-    "coth": BuiltinFunction(sp.coth),
-    "asinh": BuiltinFunction(sp.asinh),
-    "acosh": BuiltinFunction(sp.acosh),
-    "atanh": BuiltinFunction(sp.atanh),
-    "acoth": BuiltinFunction(sp.acoth),
-    "sqrt": BuiltinFunction(sp.sqrt),
+    "sin": BuiltinFunction("sympy:sin"),
+    "cos": BuiltinFunction("sympy:cos"),
+    "tan": BuiltinFunction("sympy:tan"),
+    "cot": BuiltinFunction("sympy:cot"),
+    "asin": BuiltinFunction("sympy:asin"),
+    "acos": BuiltinFunction("sympy:acos"),
+    "atan": BuiltinFunction("sympy:atan"),
+    "atan2": BuiltinFunction("sympy:atan2", 2, 2, _real),
+    "acot": BuiltinFunction("sympy:acot"),
+    "sinh": BuiltinFunction("sympy:sinh"),
+    "cosh": BuiltinFunction("sympy:cosh"),
+    "tanh": BuiltinFunction("sympy:tanh"),
+    "coth": BuiltinFunction("sympy:coth"),
+    "asinh": BuiltinFunction("sympy:asinh"),
+    "acosh": BuiltinFunction("sympy:acosh"),
+    "atanh": BuiltinFunction("sympy:atanh"),
+    "acoth": BuiltinFunction("sympy:acoth"),
+    "sqrt": BuiltinFunction("sympy:sqrt"),
     "root": BuiltinFunction(_root, 2, 2, _root_arguments),
-    "exp": BuiltinFunction(sp.exp),
-    "erf": BuiltinFunction(sp.erf),
-    "erfc": BuiltinFunction(sp.erfc),
-    "erfi": BuiltinFunction(sp.erfi),
-    "ln": BuiltinFunction(sp.log),
+    "exp": BuiltinFunction("sympy:exp"),
+    "erf": BuiltinFunction("sympy:erf"),
+    "erfc": BuiltinFunction("sympy:erfc"),
+    "erfi": BuiltinFunction("sympy:erfi"),
+    "ln": BuiltinFunction("sympy:log"),
     "log": BuiltinFunction(_log10),
     "log10": BuiltinFunction(_log10),
     "log2": BuiltinFunction(_log2),
     "round": BuiltinFunction(_round, 1, 2, _round_arguments),
-    "floor": BuiltinFunction(sp.floor, validate=_real),
-    "ceil": BuiltinFunction(sp.ceiling, validate=_real),
+    "floor": BuiltinFunction("sympy:floor", validate=_real),
+    "ceil": BuiltinFunction("sympy:ceiling", validate=_real),
     "trunc": BuiltinFunction(_trunc, validate=_real),
-    "abs": BuiltinFunction(sp.Abs),
-    "min": BuiltinFunction(sp.Min, max_args=None, validate=_real, matrix_samples=True),
-    "max": BuiltinFunction(sp.Max, max_args=None, validate=_real, matrix_samples=True),
-    "sign": BuiltinFunction(sp.sign),
-    "mod": BuiltinFunction(sp.Mod, 2, 2, _mod_arguments),
-    "factorial": BuiltinFunction(sp.factorial, validate=_nonnegative_integers),
-    "binomial": BuiltinFunction(sp.binomial, 2, 2, _nonnegative_integers),
-    "re": BuiltinFunction(sp.re),
-    "im": BuiltinFunction(sp.im),
-    "arg": BuiltinFunction(sp.arg, validate=_arg_arguments),
+    "abs": BuiltinFunction("sympy:Abs"),
+    "min": BuiltinFunction("sympy:Min", max_args=None, validate=_real, matrix_samples=True),
+    "max": BuiltinFunction("sympy:Max", max_args=None, validate=_real, matrix_samples=True),
+    "sign": BuiltinFunction("sympy:sign"),
+    "mod": BuiltinFunction("sympy:Mod", 2, 2, _mod_arguments),
+    "factorial": BuiltinFunction("sympy:factorial", validate=_nonnegative_integers),
+    "binomial": BuiltinFunction("sympy:binomial", 2, 2, _nonnegative_integers),
+    "re": BuiltinFunction("sympy:re"),
+    "im": BuiltinFunction("sympy:im"),
+    "arg": BuiltinFunction("sympy:arg", validate=_arg_arguments),
     "conjugate": BuiltinFunction(
-        sp.conjugate, matrix_handler=MatrixBuiltinFunction(MatrixArithmetic.conjugate, (_MATRIX,)),
+        "sympy:conjugate", matrix_handler=MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.conjugate", (_MATRIX,)),
     ),
     "complex": BuiltinFunction(_complex, 2, 2, _real),
-    "sum": BuiltinFunction(statistics.sum_values, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "prod": BuiltinFunction(statistics.product_values, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "mean": BuiltinFunction(statistics.mean, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "median": BuiltinFunction(statistics.median, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "variance": BuiltinFunction(statistics.variance, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "sample_variance": BuiltinFunction(statistics.sample_variance, 2, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "stdev": BuiltinFunction(statistics.stdev, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "sample_stdev": BuiltinFunction(statistics.sample_stdev, 2, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "rms": BuiltinFunction(statistics.rms, 1, None, _real, checked_arithmetic=True, matrix_samples=True),
-    "hadamard": MatrixBuiltinFunction(MatrixArithmetic.hadamard, (_MATRIX, _MATRIX)),
-    "zeros": MatrixBuiltinFunction(MatrixArithmetic.zeros, (_SCALAR, _SCALAR)),
-    "ones": MatrixBuiltinFunction(MatrixArithmetic.ones, (_SCALAR, _SCALAR)),
-    "identity": MatrixBuiltinFunction(MatrixArithmetic.identity, (_SCALAR,)),
-    "fill": MatrixBuiltinFunction(MatrixArithmetic.fill, (_SCALAR, _SCALAR, _SCALAR)),
-    "diag": MatrixBuiltinFunction(MatrixArithmetic.diag, (_MATRIX,)),
-    "rows": MatrixBuiltinFunction(lambda _, matrix: sp.Integer(matrix.rows), (_MATRIX,)),
-    "cols": MatrixBuiltinFunction(lambda _, matrix: sp.Integer(matrix.cols), (_MATRIX,)),
-    "size": MatrixBuiltinFunction(lambda _, matrix: sp.Integer(len(matrix)), (_MATRIX,)),
-    "length": MatrixBuiltinFunction(lambda arithmetic, vector: sp.Integer(arithmetic.length(vector)), (_MATRIX,)),
-    "range": MatrixBuiltinFunction(numerical_range, (sp.Expr, sp.Expr, sp.Expr), optional_args=1),
-    "transpose": MatrixBuiltinFunction(MatrixArithmetic.transpose, (_MATRIX,)),
-    "reshape": MatrixBuiltinFunction(MatrixArithmetic.reshape, (_MATRIX, _SCALAR, _SCALAR)),
-    "adjoint": MatrixBuiltinFunction(MatrixArithmetic.adjoint, (_MATRIX,)),
-    "row": MatrixBuiltinFunction(MatrixArithmetic.row, (_MATRIX, object), uses_origin=True),
-    "col": MatrixBuiltinFunction(MatrixArithmetic.col, (_MATRIX, object), uses_origin=True),
-    "augment": MatrixBuiltinFunction(MatrixArithmetic.augment, (_MATRIX, _MATRIX)),
-    "stack": MatrixBuiltinFunction(MatrixArithmetic.stack, (_MATRIX, _MATRIX)),
-    "submatrix": MatrixBuiltinFunction(MatrixArithmetic.submatrix, (_MATRIX, object, object, object, object), uses_origin=True),
-    "det": MatrixBuiltinFunction(MatrixArithmetic.determinant, (_MATRIX,)),
-    "inv": MatrixBuiltinFunction(MatrixArithmetic.inverse, (_MATRIX,)),
-    "rank": MatrixBuiltinFunction(MatrixArithmetic.rank, (_MATRIX,)),
-    "trace": MatrixBuiltinFunction(MatrixArithmetic.trace, (_MATRIX,)),
-    "dot": MatrixBuiltinFunction(MatrixArithmetic.dot, (_MATRIX, _MATRIX)),
-    "cross": MatrixBuiltinFunction(MatrixArithmetic.cross, (_MATRIX, _MATRIX)),
-    "norm": MatrixBuiltinFunction(MatrixArithmetic.norm, (_MATRIX,)),
-    "norm_fro": MatrixBuiltinFunction(MatrixArithmetic.norm_fro, (_MATRIX,)),
-    "lsolve": MatrixBuiltinFunction(MatrixArithmetic.solve, (_MATRIX, _MATRIX)),
+    "sum": BuiltinFunction("equaxis.engine.statistics:sum_values", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "prod": BuiltinFunction("equaxis.engine.statistics:product_values", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "mean": BuiltinFunction("equaxis.engine.statistics:mean", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "median": BuiltinFunction("equaxis.engine.statistics:median", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "variance": BuiltinFunction("equaxis.engine.statistics:variance", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "sample_variance": BuiltinFunction("equaxis.engine.statistics:sample_variance", 2, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "stdev": BuiltinFunction("equaxis.engine.statistics:stdev", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "sample_stdev": BuiltinFunction("equaxis.engine.statistics:sample_stdev", 2, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "rms": BuiltinFunction("equaxis.engine.statistics:rms", 1, None, _real, checked_arithmetic=True, matrix_samples=True),
+    "hadamard": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.hadamard", (_MATRIX, _MATRIX)),
+    "zeros": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.zeros", (_SCALAR, _SCALAR)),
+    "ones": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.ones", (_SCALAR, _SCALAR)),
+    "identity": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.identity", (_SCALAR,)),
+    "fill": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.fill", (_SCALAR, _SCALAR, _SCALAR)),
+    "diag": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.diag", (_MATRIX,)),
+    "rows": MatrixBuiltinFunction(lambda _, matrix: _integer(matrix.rows), (_MATRIX,)),
+    "cols": MatrixBuiltinFunction(lambda _, matrix: _integer(matrix.cols), (_MATRIX,)),
+    "size": MatrixBuiltinFunction(lambda _, matrix: _integer(len(matrix)), (_MATRIX,)),
+    "length": MatrixBuiltinFunction(lambda arithmetic, vector: _integer(arithmetic.length(vector)), (_MATRIX,)),
+    "range": MatrixBuiltinFunction("equaxis.engine.ranges:numerical_range", (_SCALAR, _SCALAR, _SCALAR), optional_args=1),
+    "transpose": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.transpose", (_MATRIX,)),
+    "reshape": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.reshape", (_MATRIX, _SCALAR, _SCALAR)),
+    "adjoint": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.adjoint", (_MATRIX,)),
+    "row": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.row", (_MATRIX, object), uses_origin=True),
+    "col": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.col", (_MATRIX, object), uses_origin=True),
+    "augment": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.augment", (_MATRIX, _MATRIX)),
+    "stack": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.stack", (_MATRIX, _MATRIX)),
+    "submatrix": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.submatrix", (_MATRIX, object, object, object, object), uses_origin=True),
+    "det": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.determinant", (_MATRIX,)),
+    "inv": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.inverse", (_MATRIX,)),
+    "rank": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.rank", (_MATRIX,)),
+    "trace": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.trace", (_MATRIX,)),
+    "dot": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.dot", (_MATRIX, _MATRIX)),
+    "cross": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.cross", (_MATRIX, _MATRIX)),
+    "norm": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.norm", (_MATRIX,)),
+    "norm_fro": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.norm_fro", (_MATRIX,)),
+    "lsolve": MatrixBuiltinFunction("equaxis.engine.matrix_arithmetic:MatrixArithmetic.solve", (_MATRIX, _MATRIX)),
     **{name: operation for name, operation in SYMBOLIC_TRANSFORMATIONS.items() if name != "series"},
 })
 
-SYMBOLIC_RESULT_FUNCTIONS = MappingProxyType({
-    function.handler: name for name, function in FUNCTIONS.items()
-    if (name in SYMBOLIC_FUNCTIONS or name == "sign") and isinstance(function.handler, sp.FunctionClass)
-})
+@cache
+def symbolic_result_functions():
+    from sympy import FunctionClass
+
+    return MappingProxyType({
+        function.handler: name for name, function in FUNCTIONS.items()
+        if (name in SYMBOLIC_FUNCTIONS or name == "sign") and isinstance(function.handler, FunctionClass)
+    })
 
 
 def resolve_function(name: str, count: int, span: Span | None) -> BuiltinFunction | MatrixBuiltinFunction | SymbolicTransformation:

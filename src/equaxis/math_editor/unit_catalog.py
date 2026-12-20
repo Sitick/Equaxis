@@ -5,17 +5,15 @@ from fractions import Fraction
 from functools import lru_cache
 from unicodedata import normalize
 
-from sympy import Rational
-
 from equaxis.engine.ast import AttachUnit
 from equaxis.engine.diagnostics import EngineError
-from equaxis.engine.isolated import CatalogUnit, IsolatedResult
+from equaxis.engine.presentation import CatalogUnit, IsolatedResult
 from equaxis.engine.presentation import UnitPresentation
 from equaxis.engine.presentation_text import unit_text
 from equaxis.units.definitions import UnitDefinition, UnitKind
 from equaxis.units.dimensions import LENGTH, TIME, Dimension
 from equaxis.units.display import base_unit_source, derived_unit_sources, unit_factor_key
-from equaxis.units.parser import UnitSyntaxKind, parse_unit, parse_unit_syntax
+from equaxis.units.parser import UnitSyntaxKind, parse_unit_syntax, unit_signature
 from equaxis.units.registry import SI_REGISTRY, SI_PREFIX_EXPONENTS, UnitRegistry
 
 
@@ -117,18 +115,18 @@ def catalog_registry(custom: tuple[CatalogUnit, ...], *, for_range: bool = False
     # converting a plot range use the published scales as before; the worker
     # resolves actual result conversions in its original exact registry.
     units = (UnitDefinition(entry.name, entry.name, entry.name, entry.dimension,
-                            Rational(str(entry.scale)) if for_range else 1, kind=entry.kind)
+                            Fraction(str(entry.scale)) if for_range else 1, kind=entry.kind)
              for entry in custom if not for_range or entry.scale is not None)
     return UnitRegistry((*SI_REGISTRY.units, *units))
 
 
-def _compound_entry(source, unit, syntax, *, base="", rank=None):
+def _compound_entry(source, dimension, kind, syntax, *, base="", rank=None):
     tree = UnitPresentation.from_syntax(syntax)
     symbol = unit_text(tree)
     title = "Составная единица"
     category = "Составные единицы"
     aliases = ()
-    adjective = _LENGTH_POWERS.get(unit.dimension)
+    adjective = _LENGTH_POWERS.get(dimension)
     if adjective and syntax.kind == UnitSyntaxKind.POWER and syntax.children[0].kind == UnitSyntaxKind.SYMBOL:
         atom = syntax.children[0].token
         if atom in ("mm", "cm", "dm", "m", "km"):
@@ -137,9 +135,9 @@ def _compound_entry(source, unit, syntax, *, base="", rank=None):
             symbol = symbol.replace(atom, localized, 1)
             title = f"{adjective} {(_PREFIX_RU[rank] if rank is not None else '')}метр"
             category = "Площадь и объём"
-    elif unit.dimension == LENGTH / TIME:
+    elif dimension == LENGTH / TIME:
         category = "Скорость"
-    return CatalogEntry(source, symbol, title, category, aliases, unit.dimension, unit.kind,
+    return CatalogEntry(source, symbol, title, category, aliases, dimension, kind,
                         prefixed=rank is not None, prefix_rank=rank or 0, base_identifier=base)
 
 
@@ -151,10 +149,10 @@ def _derived_entries(dimension: Dimension) -> tuple[CatalogEntry, ...]:
     entries = []
     for source, rank in sources:
         try:
-            unit = parse_unit(source, registry=SI_REGISTRY)
+            unit_dimension, kind = unit_signature(source)
         except EngineError:
             continue
-        entries.append(_compound_entry(source, unit, parse_unit_syntax(source), base=sources[0][0], rank=rank))
+        entries.append(_compound_entry(source, unit_dimension, kind, parse_unit_syntax(source), base=sources[0][0], rank=rank))
     return tuple(entries)
 
 
@@ -183,16 +181,16 @@ def unit_catalog(
         if not source:
             continue
         try:
-            unit = parse_unit(source, registry=registry)
+            signature = unit_signature(source, registry=registry)
         except EngineError:
             continue
-        if (unit.dimension, unit.kind) != (dimension, kind):
+        if signature != (dimension, kind):
             continue
         syntax = parse_unit_syntax(source)
         key = unit_factor_key(syntax, source, registry)
         entry = entries.get(key)
         if entry is None:
-            entry = _compound_entry(source, unit, syntax)
+            entry = _compound_entry(source, dimension, kind, syntax)
         active = source == current
         if source != entry.identifier:
             entry = replace(entry, aliases=(*entry.aliases, entry.identifier if active else source))
@@ -234,7 +232,7 @@ def result_unit_kind(result: IsolatedResult, custom: tuple[CatalogUnit, ...]) ->
         return result.quantity.kind
     if (result.symbolic is not None or result.matrix_default_unit is not None) and (source := result_unit_source(result)):
         try:
-            return parse_unit(source, registry=catalog_registry(custom)).kind
+            return unit_signature(source, registry=catalog_registry(custom))[1]
         except EngineError:
             pass
     return UnitKind.LINEAR

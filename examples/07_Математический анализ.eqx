@@ -1,4 +1,4 @@
-version: 18
+version: 22
 title: Математический анализ
 settings:
   calculation:
@@ -233,7 +233,7 @@ regions:
   type: text
   position:
     x_mm: 20.0
-    y_mm: 453.0
+    y_mm: 456.0
   width_mm: 170.0
   paragraphs:
   - runs:

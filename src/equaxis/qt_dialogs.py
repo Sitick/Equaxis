@@ -12,7 +12,9 @@ _BUTTONS = {
     "Apply": APPLY_TEXT,
     "Close": "Закрыть",
     "Open": "Открыть",
+    "&Open": "&Открыть",
     "Save": "Сохранить",
+    "&Save": "&Сохранить",
     "&Yes": "&Да",
     "&No": "&Нет",
     "Yes": "Да",
@@ -22,9 +24,11 @@ _BUTTONS = {
 
 class _RussianDialogTranslator(QTranslator):
     def translate(self, context, source_text, disambiguation=None, n=-1):
-        if context == "QPlatformTheme" and source_text in _BUTTONS:
+        if context in ("QPlatformTheme", "QFileDialog") and source_text in _BUTTONS:
             return _BUTTONS[source_text]
-        return super().translate(context, source_text, disambiguation, n)
+        # PySide converts Qt's null QString to an empty Python string. Returning
+        # that string would make Qt treat a missing translation as a blank label.
+        return super().translate(context, source_text, disambiguation, n) or None
 
 
 def install_dialog_translations(application: QApplication) -> None:

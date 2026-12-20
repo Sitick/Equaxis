@@ -78,7 +78,7 @@ class _PaperPinItem(QGraphicsItem):
 
 
 class VectorPlotItem(QGraphicsItem):
-    def __init__(self, region, view, *, paper=False):
+    def __init__(self, region, view, *, paper=False, paper_contrast=True):
         super().__init__()
         # Load the optional GUI renderer only when the document needs a plot.
         import pyqtgraph as pg
@@ -86,6 +86,7 @@ class VectorPlotItem(QGraphicsItem):
 
         self.view = view
         self.paper = paper
+        self._paper_contrast = paper and paper_contrast
         self._paper_resolution = None
         self.region = region
         self.calculation = RegionResult(region.id)
@@ -112,6 +113,7 @@ class VectorPlotItem(QGraphicsItem):
         self._plot_type = pg.PlotDataItem
         self.setFlag(self.GraphicsItemFlag.ItemClipsChildrenToShape)
         self.plot = pg.GraphicsWidget(parent=self)
+        self.plot.hide()
         self.plot.setScale(1 / DISPLAY_UNITS_PER_MM)
         layout = QGraphicsGridLayout()
         layout.setContentsMargins(0, 0, 0, 0)
@@ -146,7 +148,7 @@ class VectorPlotItem(QGraphicsItem):
     def plot_contains(self, position: QPointF) -> bool:
         return self.plot.isVisible() and self.plot_bounds().contains(position)
 
-    def _visible_curves(self):
+    def visible_curves(self):
         if isinstance(self.region.series, CurveSeries):
             for model in self.region.series.curves:
                 curve = self._curve_items[model.id]
@@ -161,7 +163,7 @@ class VectorPlotItem(QGraphicsItem):
     def _pick_sample(self, position: QPointF) -> PlotSample | None:
         if not self.plot_contains(position):
             return None
-        return nearest_sample(self._visible_curves(), self._view_point(position), self.view_box.viewRange(),
+        return nearest_sample(self.visible_curves(), self._view_point(position), self.view_box.viewRange(),
                               self.plot_bounds().size(), radius=_PICK_RADIUS)
 
     def set_hover(self, position: QPointF | None) -> None:
@@ -205,7 +207,7 @@ class VectorPlotItem(QGraphicsItem):
             sample = None
             unit, scale = self._axis_units[0]
             if phase == ResultPhase.SUCCESS and pin.unit == unit:
-                curves = (entry for entry in self._visible_curves() if entry[0] == pin.curve_id)
+                curves = (entry for entry in self.visible_curves() if entry[0] == pin.curve_id)
                 sample = nearest_sample(curves, QPointF(pin.x / scale, 0), self.view_box.viewRange(),
                                         self.plot_bounds().size(), x_only=True)
             if sample != self.pinned_sample:
@@ -266,6 +268,9 @@ class VectorPlotItem(QGraphicsItem):
             except (ValueError, OverflowError):
                 pass
         return self.region
+
+    def displayed_calculation(self) -> RegionResult | None:
+        return self._display_record if self.plot.isVisible() else None
 
     def zoom_at(self, position: QPointF, steps: float) -> None:
         center = self._view_point(position)
@@ -427,7 +432,7 @@ class VectorPlotItem(QGraphicsItem):
         if self._paper_resolution == resolution:
             return
         self._paper_resolution = resolution
-        for _, curve, _ in self._visible_curves():
+        for _, curve, _ in self.visible_curves():
             # Cosmetic pens live in device pixels. PyQtGraph paints symbols
             # after resetting the world transform, so their scale is separate.
             pen = QPen(curve.opts["pen"])
@@ -491,7 +496,7 @@ class VectorPlotItem(QGraphicsItem):
         if isinstance(self.region.series, CurveSeries):
             style = next((model.style for model in self.region.series.curves if model.id == identifier), CurveStyle())
             if style.color:
-                if self.paper:
+                if self._paper_contrast:
                     return paper_foreground(style.color, QColor("white"), minimum=3)
                 return QColor(style.color)
         dark = self.view.palette().color(QPalette.ColorRole.Base).lightness() < 128

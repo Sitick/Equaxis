@@ -14,6 +14,7 @@ HOME = "start"
 FUNCTIONS = "functions"
 SHORTCUTS = "shortcuts"
 CHANGELOG = "changelog"
+LICENSES = "licenses"
 GUIDE = (
     HOME, "editor", "operators", "definitions", "matrices", "units", "plots", "symbolic",
     "calculus", "solvers", "precision", "documents", "settings", "print", SHORTCUTS, "errors",
@@ -76,4 +77,5 @@ def help_pages() -> tuple[HelpPage, ...]:
     if not changelog.is_file():
         changelog = SOURCE_ROOT / "CHANGELOG.md"
     pages.append(HelpPage(CHANGELOG, "История изменений", changelog.read_text(encoding="utf-8")))
+    pages.append(HelpPage(LICENSES, "Лицензии", (MANUAL / "licenses.md").read_text(encoding="utf-8")))
     return tuple(pages)

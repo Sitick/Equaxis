@@ -31,7 +31,7 @@ from .letter_equation import solve_parameter_equations
 from .equation_dimensions import DimensionAnalysisUnavailable, EquationDimensions
 from .equation_system import solve_system
 from .functions import (
-    AUTO_ELEMENTWISE, EXPLICIT_ELEMENTWISE, FUNCTIONS, POLE_FUNCTIONS, SERIES_TRANSFORMATIONS, SYMBOLIC_FUNCTIONS,
+    AUTO_ELEMENTWISE, EXPLICIT_ELEMENTWISE, FUNCTIONS, MAX_TAYLOR_ORDER, POLE_FUNCTIONS, SERIES_TRANSFORMATIONS, SYMBOLIC_FUNCTIONS,
     SYMBOLIC_TRANSFORMATIONS, BuiltinFunction,
     SymbolicTransformation, resolve_function,
 )
@@ -42,7 +42,7 @@ from .numerics import calculate_number, retain_float, stored_number
 from .quantity_arithmetic import QuantityArithmetic, _TRIGONOMETRIC, _dimensioned_argument_message
 from .ranges import numerical_range
 from .scalar_value import ScalarValue, minimum_source_digits
-from .series import MAX_TAYLOR_ORDER, TaylorRemainder, build_taylor
+from .series import TaylorRemainder, build_taylor
 from .settings import CalculationSettings
 from .symbolic_matrix import SymbolicMatrix, SymbolicMatrixArithmetic
 from .symbolic_transformations import (

@@ -13,7 +13,7 @@ from .ast import (
 )
 from equaxis.units.constants import builtin_constant
 
-from .context import LOGICAL_KEYWORDS, RESERVED_NAMES
+from .identifiers import LOGICAL_KEYWORDS, RESERVED_NAMES
 from .diagnostics import Diagnostic, EngineError
 from .limits import DEFAULT_LIMITS, NUMBER_PATTERN, EvaluationLimits, check_ast, check_matrix_size, check_source, fail_limit
 from .validation import NAME_CHAR, NAME_PATTERN, normalize_name, validate_parameters, validate_symbolic_result

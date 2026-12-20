@@ -1,41 +1,16 @@
 """Conservative navigation coalescing. All structural positions remain addressable."""
 
-from collections.abc import Callable, Iterator
+from __future__ import annotations
 
-from .cursor import Cursor, Position, _at_edge, _is_text, parameters_edge, parameters_owner, positions
-from .editing import EditorState
-from .model import Address, Editable, EditNode, Kind, Placeholder, get_at
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING
+
+from .cursor import Cursor, Position, _at_edge, editing_context, parameters_edge, parameters_owner, positions
+from .model import Address, Editable, EditNode, Kind, get_at
 from .selection import SelectedRange, _inline_chain, _order
 
-
-def editing_context(tree: Editable, cursor: Cursor) -> Cursor:
-    """Find the editable position behind an ordinary inline boundary."""
-    node = get_at(tree, cursor.address)
-    if cursor.position in (Position.BEFORE, Position.AFTER):
-        if isinstance(node, Placeholder):
-            return Cursor(cursor.address, Position.SLOT)
-        if node.kind in (Kind.NAME, Kind.NUMBER):
-            return Cursor(cursor.address, Position.TEXT, len(node.token) if cursor.position == Position.AFTER else 0)
-        if node.kind == Kind.UNIT and _is_text(child := node.children[0]):
-            return _at_edge(child, (*cursor.address, 0), right=cursor.position == Position.AFTER)
-        if (node.kind in (Kind.COMPARISON, Kind.ASSIGNMENT, Kind.DEFINITION, Kind.RANGE)
-                or node.kind == Kind.BINARY and node.token not in ("/", "^")):
-            right = cursor.position == Position.AFTER
-            index = len(node.children) - 1 if right else 0
-            child = node.children[index]
-            # Keep the trailing deletion stop for an unfinished operator. Leading
-            # aliases still have the root edge or the empty operand for deletion.
-            incomplete = isinstance(child, Placeholder) or (
-                node.kind != Kind.DEFINITION and isinstance(node.children[0], Placeholder)
-            )
-            if not right or not incomplete:
-                return editing_context(tree, _at_edge(child, (*cursor.address, index), right))
-        # A leading result marker wraps a statement; neither boundary is an operand.
-        if (node.kind == Kind.RESULT and cursor.position == Position.BEFORE
-                and isinstance(node.children[0], EditNode)
-                and node.children[0].kind in (Kind.ASSIGNMENT, Kind.DEFINITION, Kind.UNIT_DEFINITION)):
-            return editing_context(tree, Cursor((*cursor.address, 0), Position.BEFORE))
-    return cursor
+if TYPE_CHECKING:
+    from .editing import EditorState
 
 
 def horizontal_step(tree: Editable, cursor: Cursor, *, right: bool,

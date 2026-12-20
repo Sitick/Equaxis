@@ -5,7 +5,6 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from itertools import repeat
 from math import isfinite
-from struct import Struct
 from sys import byteorder, getsizeof
 from time import perf_counter
 from weakref import ref
@@ -13,77 +12,23 @@ from weakref import ref
 from sympy import Expr, Integer
 
 from equaxis.engine import ComputationMode, Diagnostic, EngineError
-from equaxis.engine.ast import Expression, NumericResult
-from equaxis.engine.context import EvaluationContext, MatrixValue, QuantityMatrixValue, RESERVED_NAMES
-from equaxis.engine.evaluator import evaluate
+from equaxis.engine.ast import Expression
+from equaxis.engine.context import EvaluationContext, MatrixValue, QuantityMatrixValue
 from equaxis.units.display import automatic_unit_source
 from equaxis.engine.limits import check_arithmetic
 from equaxis.engine.numerics import approximate_number, compare_numbers
 from equaxis.engine.parser import parse
 from equaxis.engine.scalar_value import ScalarValue, minimum_source_digits
-from equaxis.engine.validation import normalize_name
 from equaxis.units import DIMENSIONLESS, Dimension, QuantityValue, UnitKind, parse_unit
 
-from .plot import CurveSeries, FunctionSeries, PlotSeries, VariableSeries, VectorSeries
+from .plot import (
+    MAX_RENDER_COORDINATE, MIN_RENDER_SPAN, POINT, CurveResult, CurveSeries, FunctionSeries, PlotAxis,
+    PlotPoints, PlotResult, PlotSeries, VariableSeries, VectorSeries, parse_plot_expression, plot_parameter,
+)
 
-POINT = Struct("<dd")
-MAX_PASS_PLOT_POINTS = 600_000
-MAX_PASS_PLOT_OPERATIONS = 5_000_000
-PLOT_TIME_SECONDS = 10
-PLOT_TIMEOUT = "plot_timeout"
-# Leave headroom for auto-range padding and the ViewBox's pixel transform.
-MAX_RENDER_COORDINATE = 1e307
-MIN_RENDER_SPAN = 1e-300
 _INVALID_SAMPLE = frozenset({
     "division_by_zero", "numeric_error", "invalid_argument_value", "plot_complex", "plot_nonfinite",
 })
-
-
-@dataclass(frozen=True)
-class PlotPoints:
-    """Interleaved little-endian float64 pairs for display and worker transport."""
-
-    data: bytes
-    validity: bytes | None = None  # One byte per sample, omitted when every sample is valid.
-
-    def __len__(self):
-        return len(self.data) // POINT.size
-
-    @property
-    def valid_count(self) -> int:
-        return len(self) if self.validity is None else self.validity.count(b"\x01")
-
-
-@dataclass(frozen=True)
-class PlotAxis:
-    dimension: Dimension
-    unit: str = ""
-
-    @property
-    def kind(self) -> UnitKind:
-        # A unit on a zero-dimension curve axis denotes an angle.
-        return UnitKind.ANGLE if self.dimension == DIMENSIONLESS and self.unit else UnitKind.LINEAR
-
-
-@dataclass(frozen=True)
-class CurveResult:
-    id: str
-    points: PlotPoints | None = None
-    diagnostic: Diagnostic | None = None
-
-
-@dataclass(frozen=True)
-class PlotResult:
-    curves: tuple[CurveResult, ...]
-    axes: tuple[PlotAxis, PlotAxis] | None = None
-
-    @property
-    def point_count(self):
-        return sum(len(curve.points) for curve in self.curves if curve.points is not None)
-
-    @property
-    def single_points(self):
-        return self.curves[0].points if len(self.curves) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -102,24 +47,6 @@ def _failure(code, message):
     return EngineError(Diagnostic(code, message))
 
 
-def parse_plot_expression(source, *, limits, parser=parse):
-    if not source.strip():
-        raise _failure("plot_no_data", "Укажите выражение")
-    node = parser(source, limits=limits)
-    if isinstance(node, NumericResult):
-        node = node.expression
-    if not isinstance(node, Expression):
-        raise _failure("plot_expression_required", "Источник должен быть выражением без присваивания или определения")
-    return node
-
-
-def plot_parameter(source: str) -> str:
-    name = normalize_name(source.strip())
-    if name is None or name in RESERVED_NAMES:
-        raise _failure("plot_parameter", "Укажите допустимое, незарезервированное имя аргумента")
-    return name
-
-
 def _require_vector(value):
     if isinstance(value, (QuantityMatrixValue, QuantityValue)):
         raise _failure("plot_dimension", "Ось графика требует безразмерных данных")
@@ -129,6 +56,8 @@ def _require_vector(value):
 
 
 def _vector(source, context, settings, budget, parse):
+    from equaxis.engine.evaluator import evaluate
+
     budget.consume(None)
     node = parse_plot_expression(source, limits=budget.limits, parser=parse)
     return _require_vector(evaluate(node, context, settings=settings, limits=budget.limits, _budget=budget))
@@ -341,6 +270,8 @@ def _prepare(label, source, budget, parser):
 
 
 def _bound(label, source, context, settings, budget, parser):
+    from equaxis.engine.evaluator import evaluate
+
     node = _prepare(label, source, budget, parser)
     try:
         evaluated = evaluate(node, context, settings=replace(settings, mode=ComputationMode.EXACT),
@@ -380,7 +311,7 @@ def _prepare_sampling(series, context, settings, budget, parser) -> _SamplingPla
     return _SamplingPlan(parameter, scope, x_node, y_node, first.number, last.number, step, source_digits)
 
 
-def _sample_coordinate(node, axis, argument, scope, settings, budget):
+def _sample_coordinate(evaluate, node, axis, argument, scope, settings, budget):
     try:
         number = argument if node is None else _scalar(
             evaluate(node, scope, settings=settings, limits=budget.limits, _budget=budget), axis,
@@ -393,6 +324,8 @@ def _sample_coordinate(node, axis, argument, scope, settings, budget):
 
 
 def _sampled_points(series, context, settings, budget, parser, *, remaining_points):
+    from equaxis.engine.evaluator import evaluate
+
     count = series.sampling.count
     limits = budget.limits
     if count > min(limits.max_vector_elements, remaining_points):
@@ -413,8 +346,8 @@ def _sampled_points(series, context, settings, budget, parser, *, remaining_poin
             argument = budget.arithmetic("+", plan.start, offset, span=None)
         plan.scope.bind(plan.parameter, ScalarValue(argument, settings=settings, limits=limits,
                                                   significant_digits=plan.source_digits))
-        x, x_error = _sample_coordinate(plan.x_source, "X", argument, plan.scope, settings, budget)
-        y, y_error = _sample_coordinate(plan.y_source, "Y", argument, plan.scope, settings, budget)
+        x, x_error = _sample_coordinate(evaluate, plan.x_source, "X", argument, plan.scope, settings, budget)
+        y, y_error = _sample_coordinate(evaluate, plan.y_source, "Y", argument, plan.scope, settings, budget)
         if x_error is None and y_error is None:
             POINT.pack_into(data, index * POINT.size, x, y)
             validity[index] = 1

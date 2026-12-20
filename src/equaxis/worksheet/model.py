@@ -2,21 +2,19 @@
 
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from typing import cast
 from equaxis.engine.matrix_display import VectorOrientation
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
 
+from . import order
 from .regions import MathRegion, RegionDisplay
 from .plot import PlotRegion
 from .image import ImageRegion, MAX_DOCUMENT_IMAGE_PIXELS
-from .settings import GridSettings
+from .settings import DEFAULT_ROW_HEIGHT_MM, GridSettings, validate_row_height
 from .text import TextRegion, TextStyle
 from .pages import PageSettings
 
 Region = MathRegion | TextRegion | PlotRegion | ImageRegion
-
-
-def takes_part_in_calculation(region: Region) -> bool:
-    return isinstance(region, PlotRegion) or isinstance(region, MathRegion) and region.enabled
 
 
 @dataclass(frozen=True)
@@ -25,7 +23,7 @@ class Worksheet:
     grid: GridSettings = field(default_factory=GridSettings)
     title: str = "Без названия"
     calculation: CalculationSettings = field(default_factory=CalculationSettings)
-    row_height_mm: float = 5.0
+    row_height_mm: float = DEFAULT_ROW_HEIGHT_MM
     display: DisplaySettings = field(default_factory=DisplaySettings)
     text_defaults: TextStyle = field(default_factory=TextStyle)
     pages: PageSettings = field(default_factory=PageSettings)
@@ -48,7 +46,6 @@ class Worksheet:
         object.__setattr__(self, "_region_indices", indices)
         if not isinstance(self.grid, GridSettings) or not isinstance(self.title, str):
             raise ValueError("Invalid worksheet settings")
-        from .order import validate_row_height
         validate_row_height(self.row_height_mm)
         if not isinstance(self.calculation, CalculationSettings):
             raise ValueError("Invalid worksheet calculation settings")
@@ -69,16 +66,34 @@ class Worksheet:
 
     @cached_property
     def calculation_regions(self) -> tuple[MathRegion | PlotRegion, ...]:
-        return tuple(r for r in self.regions if takes_part_in_calculation(r))
+        regions = order.calculation_regions(self.regions)
+        if len(regions) == len(self.regions):
+            return cast(tuple[MathRegion | PlotRegion, ...], self.regions)
+        return regions
 
     def calculation_snapshot(self) -> "Worksheet":
         regions = self.calculation_regions
-        return self if len(regions) == len(self.regions) else replace(self, regions=regions)
+        if len(regions) == len(self.regions):
+            return self
+        snapshot = replace(self, regions=regions)
+        # The projection keeps the same calculation regions, anchors and row height.
+        snapshot.__dict__["calculation_regions"] = regions
+        if "ordered_calculation_regions" in self.__dict__:
+            snapshot.__dict__["ordered_calculation_regions"] = self.ordered_calculation_regions
+        return snapshot
 
     @cached_property
     def ordered_calculation_regions(self) -> tuple[MathRegion | PlotRegion, ...]:
-        from .order import spatial_order
-        return spatial_order(self.calculation_regions, self.row_height_mm)
+        return order.spatial_order(self.calculation_regions, self.row_height_mm)
+
+    def _reuse_calculation_order(self, previous: "Worksheet", updates) -> None:
+        """Use the previous order after checking region membership and anchors."""
+        if "ordered_calculation_regions" not in self.__dict__:
+            ordered = previous.ordered_calculation_regions
+            if updates:
+                replaced = {after.id: after for _, after in updates}
+                ordered = tuple(replaced.get(region.id, region) for region in ordered)
+            self.__dict__["ordered_calculation_regions"] = ordered
 
     def effective_display(self, region: MathRegion) -> RegionDisplay:
         """Resolve the settings used by the calculation worker."""

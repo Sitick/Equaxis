@@ -1,6 +1,6 @@
 """Explicit operations on typed values; user strings never become executable Python."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import replace
 from enum import Enum, auto
@@ -1053,16 +1053,25 @@ def _calculus_scalar(value: _Evaluated, node: Expression, *, quantities: bool = 
     return value
 
 
+def _structural_scalar_argument(
+    context: EvaluationContext, settings: CalculationSettings, symbolic: SymbolicContext,
+) -> Callable[[Expression], SymbolicValue]:
+    budget = symbolic.budget
+
+    def argument(expression: Expression) -> SymbolicValue:
+        scalar = _calculus_scalar(_evaluate_structural(expression, context, settings, budget), expression)
+        return symbolic.scalar_operand(_value(scalar, expression, settings, budget.limits), expression)
+
+    return argument
+
+
 def _evaluate_analysis(
     node: Limit | DiscreteRange, context: EvaluationContext, settings: CalculationSettings, budget: EvaluationBudget,
 ) -> Numeric:
     if isinstance(node, DiscreteRange) and infinity_sign(node.upper) != 1:
         return _evaluate_finite_discrete(node, context, settings, budget)
     symbolic = SymbolicContext(budget, allow_free_names=False, numeric_precision=settings.precision)
-
-    def argument(expression: Expression) -> SymbolicValue:
-        scalar = _calculus_scalar(_evaluate_structural(expression, context, settings, budget), expression)
-        return symbolic.scalar_operand(_value(scalar, expression, settings, budget.limits), expression)
+    argument = _structural_scalar_argument(context, settings, symbolic)
 
     if isinstance(node, Limit):
         result = symbolic.limit(node, context, {}, evaluate_argument=argument)
@@ -1076,10 +1085,7 @@ def _evaluate_transformation(
     *, elementwise: _VectorMode | None,
 ) -> Numeric:
     symbolic = SymbolicContext(budget, allow_free_names=False, numeric_precision=settings.precision, matrices=True)
-
-    def argument(expression: Expression) -> SymbolicValue:
-        scalar = _calculus_scalar(_evaluate_structural(expression, context, settings, budget), expression)
-        return symbolic.scalar_operand(_value(scalar, expression, settings, budget.limits), expression)
+    argument = _structural_scalar_argument(context, settings, symbolic)
 
     def finish(result):
         if isinstance(result, (SymbolicMatrix, UndefinedValue)):

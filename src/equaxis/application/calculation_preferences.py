@@ -5,8 +5,7 @@ from dataclasses import asdict, dataclass
 
 from equaxis.engine.limits import DEFAULT_LIMITS
 from equaxis.engine.settings import CalculationSettings
-from equaxis.worksheet.order import DEFAULT_ROW_HEIGHT_MM, validate_row_height
-from equaxis.worksheet.settings import DEFAULT_DEBOUNCE_MS, validate_debounce_ms
+from equaxis.worksheet.settings import DEFAULT_DEBOUNCE_MS, DEFAULT_ROW_HEIGHT_MM, validate_debounce_ms, validate_row_height
 
 
 _DEFAULTS_KEY = "application/calculation/defaults"

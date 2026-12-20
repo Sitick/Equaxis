@@ -118,8 +118,8 @@ class DocumentRecovery(QObject):
             self.configure(enabled.isChecked(), interval.value())
         dialog.deleteLater()
 
-    def _snapshot_key(self):
-        sheet = self.files.window.document
+    @staticmethod
+    def _snapshot_key(sheet):
         return (sheet.title, sheet.regions, sheet.calculation, sheet.row_height_mm, sheet.display,
                 sheet.text_defaults, sheet.grid.step_mm, sheet.pages)
 
@@ -130,9 +130,14 @@ class DocumentRecovery(QObject):
         window = self.files.window
         session = window.session
         if (not self.enabled or self.files.busy or QApplication.activeModalWidget() is not None
-                or not session.is_modified or session.context == CommandContext.GESTURE):
+                or session.context == CommandContext.GESTURE):
             return
-        key = self._snapshot_key()
+        sheet = session.recovery_document()
+        if sheet is None:
+            if self.last is not None:
+                self._remove_owned()
+            return
+        key = self._snapshot_key(sheet)
         if key == self.last:
             return
         if self.root is None:
@@ -153,7 +158,7 @@ class DocumentRecovery(QObject):
         baseline = self.files.revision if path is not None else self.origin.base if self.origin is not None else None
         name = path.name if path is not None else window.document.title
         metadata = RecoveryMetadata(self.lease.path.stem, source, name, self.lease.created, _now(), baseline)
-        self.files._start(partial(save_recovery, window.document, metadata, self.lease.path),
+        self.files._start(partial(save_recovery, sheet, metadata, self.lease.path),
                           partial(self._written, session, key), "Автосохранение…")
 
     def _written(self, session, key, result, error) -> None:
@@ -163,6 +168,8 @@ class DocumentRecovery(QObject):
             self._error(error)
         else:
             self.last = key
+            if session.recovery_document() is None:
+                self._remove_owned()
 
     def saved(self) -> None:
         if not self.files.window.session.is_modified:
@@ -251,7 +258,7 @@ class DocumentRecovery(QObject):
             self.lease = lease
             self.lease.created = metadata.created
             self.origin = metadata
-            self.last = self._snapshot_key()
+            self.last = self._snapshot_key(self.files.window.document)
             self.files.window.statusBar().showMessage("Документ восстановлен. Сохраните изменения.", 8000)
         self.files._proceed(apply)
 

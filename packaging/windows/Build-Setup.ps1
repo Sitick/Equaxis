@@ -65,7 +65,10 @@ try {
     $licensePage = Join-Path $work 'equaxis-license.txt'
     $license = Get-Content -LiteralPath "$PSScriptRoot/../../LICENSE" -Raw -Encoding UTF8
     $exception = Get-Content -LiteralPath "$PSScriptRoot/../../LICENSE-EXCEPTION.txt" -Raw -Encoding UTF8
-    [IO.File]::WriteAllText($licensePage, $exception.TrimEnd() + "`r`n`r`n" + $license, [Text.UTF8Encoding]::new($true))
+    $summary = Get-Content -LiteralPath "$PSScriptRoot/../../src/equaxis/resources/help/licenses.md" -Raw -Encoding UTF8
+    $summary = ($summary -replace '(?m)^#{1,2} ', '') -replace '\r?\n', "`r`n"
+    [IO.File]::WriteAllText($licensePage, ($summary.TrimEnd(), $exception.TrimEnd(), $license -join "`r`n`r`n"),
+                            [Text.UTF8Encoding]::new($true))
     & $compiler "/O$work" "/DPayload=$payload" "/DAppVersion=$version" "/DNumericVersion=$numericVersion" "/DEquaxisLicense=$licensePage" `
         "/DInstalledBytes=$estimatedBytes" "/DTemporaryBytes=$temporaryBytes" "/DExtraBytes=$extraBytes" "$PSScriptRoot/Equaxis.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }

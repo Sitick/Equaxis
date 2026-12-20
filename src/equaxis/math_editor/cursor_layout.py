@@ -2,10 +2,9 @@
 
 from PySide6.QtCore import QLineF, QPointF, QRectF
 
-from .cursor import Cursor, Position, _at_edge, positions
-from .layout import LayoutBox
+from .cursor import Cursor, Position, _at_edge, editing_context, positions
+from .layout import LayoutBox, walk_layout
 from .model import Address, Editable, EditNode, _RESULT_KINDS
-from .navigation import editing_context
 from .selection import DefinitionParametersRange, IndexRange, LinearRange, MatrixRange, SelectedRange, TextRange
 
 
@@ -14,9 +13,7 @@ class CursorGeometry:
         regions: dict[Address, tuple[LayoutBox, QRectF]] = {}
         self._directions: dict[Address, tuple[LayoutBox, QRectF]] = {}
         self._parameters: dict[Address, QRectF] = {}
-        pending = [(layout, 0.0, 0.0)]
-        while pending:
-            box, x, y = pending.pop()
+        for box, x, y in walk_layout(layout):
             if box.address is not None:
                 bounds = box.rect.translated(x, y)
                 if box.kind == "definition_parameters":
@@ -24,7 +21,6 @@ class CursorGeometry:
                 else:
                     owners = self._directions if box.kind == "limit_direction" else regions
                     owners[box.address] = box, bounds
-            pending.extend((child.box, x + child.x, y + child.y) for child in reversed(box.children))
 
         self._regions = regions
         self._tree = tree

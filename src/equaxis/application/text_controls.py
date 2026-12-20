@@ -314,7 +314,9 @@ class TextControls:
         size = {fmt.size_pt for fmt in formats}
         blockers = [QSignalBlocker(self.family),QSignalBlocker(self.size)]
         if len(family)==1:
-            self.family.setCurrentFont(QFont(next(iter(family))))
+            family_name = next(iter(family))
+            if self.family.currentIndex() < 0 or self.family.currentFont().family() != family_name:
+                self.family.setCurrentFont(QFont(family_name))
         else:
             self.family.setCurrentIndex(-1)
         if len(size)==1:

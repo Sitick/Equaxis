@@ -26,7 +26,7 @@ from .cursor import (
     matrix_argument_tab, parameters_edge, parameters_owner, solver_argument_tab, symbolic_argument_tab, vertical_target,
 )
 from .cursor_layout import CursorGeometry
-from .editing import CommandResult, EditorState, delete_selection, insert_character
+from .editing import CommandResult, EditorState
 from .history import EditorHistory
 from .layout import LayoutBox, Placement, layout_result
 from .matrix_editing import MatrixCommand, change_matrix, insert_matrix, matrix_context
@@ -35,9 +35,9 @@ from .renderer import paint_diagnostic, paint_layout, paint_selection
 from .selection import DefinitionParametersRange, LinearRange
 from .navigation import expand_selection, horizontal_step, structural_step
 from .structural import (
-    LOGICAL_INFIX, Command, PunctuationPrefix, delete, execute, finish_limit_directions, insert_derivative,
+    LOGICAL_INFIX, Command, PunctuationPrefix, delete, delete_selection, execute, finish_limit_directions, insert_derivative,
     insert_discrete_range, insert_infinite_bound, logical_word,
-    insert_integral, insert_limit, insert_transformation_call, is_punctuation, punctuation, set_result_operator,
+    insert_integral, insert_limit, insert_math_character, insert_transformation_call, is_punctuation, punctuation, set_result_operator,
     remove_vectorization, toggle_vectorize_undefined, vectorize_address,
 )
 from .vectorization_ui import VECTORIZATION_WITH_GAPS
@@ -55,8 +55,10 @@ class EditorWidget(FormulaWidget):
     unit_catalog_requested = Signal()
     result_unit_requested = Signal()
     result_unit_reset_requested = Signal()
+    context_menu_requested = Signal(QMenu)
 
-    def __init__(self, parent: QWidget | None = None, *, history: EditorHistory | None = None):
+    def __init__(self, parent: QWidget | None = None, *, history: EditorHistory | None = None,
+                 layout_initial: bool = True):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._state = EditorState.start()
@@ -64,7 +66,6 @@ class EditorWidget(FormulaWidget):
         self._history = EditorHistory() if history is None else history
         self._result: IsolatedResult | None = None
         self._result_box: LayoutBox | None = None
-        self.result_copy_actions: tuple[QAction, ...] = ()
         self.has_preferred_result_unit = False
         self._diagnostic_address: Address | None = None
         self._geometry_source: LayoutBox | None = None
@@ -90,7 +91,8 @@ class EditorWidget(FormulaWidget):
         self.undo_action.triggered.connect(self.undo)
         self.redo_action.triggered.connect(self.redo)
         self._update_history_actions()
-        super().set_editable(self._state.tree)
+        if layout_initial:
+            super().set_editable(self._state.tree)
 
     @property
     def state(self) -> EditorState:
@@ -624,9 +626,6 @@ class EditorWidget(FormulaWidget):
             toggle.setCheckable(True)
             toggle.setChecked(get_at(self._state.tree, solver).structured_solver)
             toggle.triggered.connect(lambda: self.toggle_solver_layout(solver))
-        if self.result_copy_actions:
-            menu.addSeparator()
-            menu.addActions(self.result_copy_actions)
         if self._result is not None and self._result.dimension is not None:
             menu.addSeparator()
             menu.addAction("Изменить единицу результата", self.result_unit_requested.emit)
@@ -646,6 +645,7 @@ class EditorWidget(FormulaWidget):
             for command in MatrixCommand:
                 action = matrix_menu.addAction(command.value)
                 action.triggered.connect(lambda checked=False, item=command: self.run_matrix_command(item))
+        self.context_menu_requested.emit(menu)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(event.globalPos())
         event.accept()
@@ -831,7 +831,7 @@ class EditorWidget(FormulaWidget):
                 self._punctuate(character)
             else:
                 self._clear_sequence()
-                self._edit(insert_character(self._state, character), typing=True)
+                self._edit(insert_math_character(self._state, character), typing=True)
         else:
             # Releases and modifier-only presses are part of typing shifted symbols.
             if key not in (keys.Key_Shift, keys.Key_Control, keys.Key_Alt, keys.Key_Meta):

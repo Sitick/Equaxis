@@ -12,63 +12,17 @@ from sympy.polys.matrices import DomainMatrix
 from equaxis.engine import EngineError, parse
 from equaxis.engine.ast import DERIVATIVE_ARITY, DISCRETE_OPERATORS, SymbolicResult
 from equaxis.engine.isolated import IsolatedStatus, isolated_failure
-from equaxis.engine.limits import DEFAULT_LIMITS, calculation_limits
-from .calculation import ResultPhase, WorksheetContext, document_pass_limits, evaluate_document, format_region
-from .plot import NamedSeries, PlotRegion, series_key
-from .plot_calculation import PLOT_TIMEOUT, VariablePlotCache
+from equaxis.engine.limits import DEFAULT_LIMITS
+from .calculation import (
+    ResultPhase, _evaluate_ordered, _origin_span, _prepare_pass, format_region, result_for_region,
+)
+from .calculation_context import WorksheetContext
+from .plot import PLOT_TIMEOUT, NamedSeries, PlotRegion, series_key
+from .plot_calculation import VariablePlotCache
 from .regions import MathRegion
 
 
 _CALCULUS_CALL = re.compile(r"\b(?:" + "|".join((*DERIVATIVE_ARITY, "integrate", "lim", "taylor", *DISCRETE_OPERATORS)) + r")\s*\(")
-
-
-def region_content(region):
-    # Coordinates matter through order only; display never changes the environment.
-    if isinstance(region, PlotRegion):
-        return region.id, series_key(region.series), None
-    return region.id, region.mathematical_source, region.draft
-
-
-def wants_result(region):
-    return region.draft is None and (region.source.rstrip().endswith('=') or region.symbolic_result is not None)
-
-
-def _origin_span(region, address, parse_source=None):
-    from equaxis.math_editor.model import _from_ast_with_origins
-    node = region.statement if parse_source is None else parse_source(region.source)
-    _, origins = _from_ast_with_origins(node)
-    while address not in origins and address:
-        address = address[:-1]
-    return origins[address].span
-
-
-def result_for_region(record, previous_source, after, *, parse_source=None):
-    """Reuse a value while adapting visibility and diagnostic addresses to the marker."""
-    visible = wants_result(after) if record.phase == ResultPhase.SUCCESS else record.show_result
-    address, presentation = record.address, record.presentation
-    if previous_source is not None and previous_source != after.source and after.draft is None:
-        if address is not None and previous_source.rstrip().endswith(('=', '->')) != wants_result(after):
-            address = (0, *address) if wants_result(after) else (address[1:] if address[:1] == (0,) else None)
-        if (presentation is not None and presentation.diagnostic is not None
-                and presentation.diagnostic.span is not None and address is not None):
-            span = _origin_span(after, address, parse_source)
-            presentation = replace(presentation, diagnostic=replace(presentation.diagnostic, span=span))
-    if (visible, address, presentation) == (record.show_result, record.address, record.presentation):
-        return record
-    return replace(record, show_result=visible, address=address, presentation=presentation)
-
-
-def mathematical_signature(document):
-    sources = {}
-    contents = []
-    for region in document.ordered_calculation_regions:
-        if isinstance(region, MathRegion) and region.draft is None:
-            if region.source not in sources:
-                sources[region.source] = region.mathematical_source
-            contents.append((region.id, sources[region.source], None))
-        else:
-            contents.append(region_content(region))
-    return document.calculation, document.row_height_mm, tuple(contents)
 
 
 def unchanged_prefix(before, after, *, parse_source=None, accepts=None):
@@ -248,11 +202,7 @@ class DocumentEvaluation:
 
     def calculate(self, document, *, full=False, limits=DEFAULT_LIMITS, pass_limits=None, _observe=None):
         document = document.calculation_snapshot()
-        limits = calculation_limits(document.calculation, limits)
-        pass_limits = document_pass_limits(document.calculation, pass_limits)
-        ordered = document.ordered_calculation_regions
-        if len(ordered) > pass_limits.max_regions:
-            raise ValueError("Document exceeds the pass region limit")
+        ordered, limits, pass_limits = _prepare_pass(document, limits, pass_limits)
         if not ordered:
             self.reset()
         previous = self.results
@@ -364,7 +314,7 @@ class DocumentEvaluation:
                     before = previous_document.region(region.id)
                     if before.source == region.source and before.draft == region.draft and same_display(before, region):
                         replays[region.id] = original
-        result = evaluate_document(document, limits=limits, pass_limits=pass_limits, _context=context,
+        result = _evaluate_ordered(document, ordered, limits=limits, pass_limits=pass_limits, _context=context,
             _prefix=previous[:restore], _prefix_cost=cost, _after=checkpoint, _parse=self._parse,
             _plot_cache=self.plot_cache, _math_replays=replays,
             _observe=None if complete_reuse else _observe)

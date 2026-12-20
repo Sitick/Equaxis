@@ -5,8 +5,7 @@ import re
 from .ast import AttachUnit
 from equaxis.units.parser import UnitSyntaxKind, parse_unit_syntax
 from equaxis.units.registry import SI_REGISTRY
-from .isolated import IsolatedResult, PresentationKind
-from .presentation import UnitPresentation
+from .presentation import IsolatedResult, PresentationKind, UnitPresentation, quantity_number_text
 from .serializer import serialize
 
 
@@ -36,7 +35,7 @@ def readable_formula(source: str) -> str:
     return re.sub(r'\s*\*\s*', ' · ', text)
 
 
-def _matrix_text(rows, cols, cells):
+def clipboard_matrix_text(rows, cols, cells):
     separator = ';' if any(',' in cell for cell in cells) else ','
     lines = ['[' + (separator + ' ').join(cells[start:start + cols]) + ']' for start in range(0, rows * cols, cols)]
     return lines[0] if rows == 1 else '[' + (separator + '\n ').join(lines) + ']'
@@ -67,29 +66,26 @@ def result_text(result: IsolatedResult, *, numbers_only: bool = False) -> str:
         return (preview.number_text or preview.copy_text) if numbers_only else preview.copy_text
     if result.quantity is not None:
         quantity = result.quantity
-        text = quantity.number.text
         if numbers_only:
-            return _number_source(text)
-        if quantity.unit is None:
-            return text
-        if quantity.number.imaginary is not None:
-            text = '(' + text + ')'
-        return text + ' ' + unit_text(quantity.unit)
+            return _number_source(quantity.number.text)
+        symbol = unit_text(quantity.unit)
+        text = quantity_number_text(quantity.number, symbol)
+        return text + ' ' + symbol if quantity.unit is not None else text
     if result.quantity_matrix is not None:
         matrix = result.quantity_matrix
         cells = []
         for cell in matrix.cells:
-            text = cell.number.text
             if not numbers_only and cell.unit is not None:
-                if cell.number.imaginary is not None:
-                    text = '(' + text + ')'
-                text += ' ' + unit_text(cell.unit)
-            cells.append(_number_source(text) if numbers_only else text)
-        text = _matrix_text(matrix.rows, matrix.cols, cells)
+                symbol = unit_text(cell.unit)
+                cells.append(quantity_number_text(cell.number, symbol) + ' ' + symbol)
+            else:
+                text = cell.number.text
+                cells.append(_number_source(text) if numbers_only else text)
+        text = clipboard_matrix_text(matrix.rows, matrix.cols, cells)
         return text + (' ' + unit_text(matrix.common_unit) if not numbers_only and matrix.common_unit else '')
     if result.matrix is not None:
         matrix = result.matrix
-        return _matrix_text(matrix.rows, matrix.cols, [
+        return clipboard_matrix_text(matrix.rows, matrix.cols, [
             _number_source(cell.text) if numbers_only else cell.text for cell in matrix.cells
         ])
     text = result.text or ''

@@ -169,3 +169,12 @@ class MathRegion:
     def tree(self) -> Editable:
         tree = self._plain_tree
         return with_solver_layouts(tree, self.structured_solvers) if self.structured_solvers else tree
+
+    def tree_for_source_layout(self) -> Editable:
+        """Prepare display without retaining an editor tree for each unopened formula."""
+        if self.draft is not None or self.structured_solvers or "tree" in self.__dict__:
+            return self.tree
+        statement = self.__dict__.get("statement") or parse(self.source)
+        if self.enabled and "mathematical_source" not in self.__dict__:
+            self.__dict__["mathematical_source"] = self._mathematical_source(lambda _: statement)
+        return from_ast(statement)

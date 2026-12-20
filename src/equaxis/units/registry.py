@@ -2,10 +2,9 @@
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from fractions import Fraction
 from itertools import islice
 from types import MappingProxyType
-
-import sympy as sp
 
 from equaxis.engine.ast import Span
 from equaxis.engine.limits import EvaluationBudget, EvaluationLimits, fail_limit
@@ -26,9 +25,9 @@ _PREFIX_EXPONENTS = (
     ("P", 15), ("E", 18), ("Z", 21), ("Y", 24), ("R", 27), ("Q", 30),
 )
 _PREFIXES = MappingProxyType({
-    **{symbol: (symbol, sp.Integer(10) ** exponent) for symbol, exponent in _PREFIX_EXPONENTS},
-    "μ": ("µ", sp.Rational(1, 10**6)),
-    "u": ("µ", sp.Rational(1, 10**6)),
+    **{symbol: (symbol, exponent) for symbol, exponent in _PREFIX_EXPONENTS},
+    "μ": ("µ", -6),
+    "u": ("µ", -6),
 })
 SI_PREFIX_EXPONENTS = _PREFIX_EXPONENTS
 
@@ -78,8 +77,8 @@ class UnitRegistry:
         """A display convention, not identification of a physical quantity from dimensions."""
         if kind is not UnitKind.LINEAR:
             return None
-        return next((unit for unit in self.units if unit.si_coherent and unit.kind is kind
-                     and unit.dimension == dimension and unit.scale == 1 and unit.offset == 0), None)
+        return next((unit for unit in self.units if unit.kind is kind
+                     and unit.dimension == dimension and unit.is_coherent), None)
 
     def engineering_display_unit(self, unit: UnitDefinition, exponent: int, *, budget=None) -> UnitDefinition:
         if not unit.allow_prefixes:
@@ -110,7 +109,7 @@ class UnitRegistry:
         self.check_new_name(unit.name)
         return UnitRegistry((*self.units, unit))
 
-    def _prefix_splits(self, name: str) -> Iterator[tuple[tuple[str, sp.Rational], str]]:
+    def _prefix_splits(self, name: str) -> Iterator[tuple[tuple[str, int], str]]:
         for size in (1, 2):
             prefix = _PREFIXES.get(name[:size])
             if prefix is not None and len(name) > size:
@@ -147,27 +146,20 @@ class UnitRegistry:
             aliases = tuple(head + tail for head in accepted_prefixes for tail in (unit.name, unit.symbol, *unit.aliases))
             yield name, symbol, aliases
 
-    def resolve(
-        self, name: str, *, limits: EvaluationLimits | None = None, budget: EvaluationBudget | None = None,
-        span: Span | None = None,
-    ) -> UnitDefinition:
-        policy = unit_budget(limits, budget)
+    def _lookup(self, name: str, span: Span | None) -> tuple[UnitDefinition, tuple[str, int] | None]:
         normalized = normalize_unit_name(name)
         if normalized is None:
             fail_limit("invalid_unit_name", "Некорректное имя единицы", span)
         exact = self._by_name.get(normalized)
         if exact is not None:
-            check_scale_limit(exact.scale, policy.limits, span)
-            if exact.offset:
-                check_scale_limit(exact.offset, policy.limits, span)
-            return exact
+            return exact, None
 
         matches = []
         invalid_prefix = False
-        for (prefix, factor), suffix in self._prefix_splits(normalized):
+        for prefix, suffix in self._prefix_splits(normalized):
             base = self._by_name.get(suffix)
             if base is not None and base.allow_prefixes:
-                matches.append((prefix, factor, base))
+                matches.append((base, prefix))
             elif base is not None or any(
                 (inner := self._by_name.get(tail)) is not None and inner.allow_prefixes
                 for _, tail in self._prefix_splits(suffix)
@@ -180,7 +172,29 @@ class UnitRegistry:
                 fail_limit("invalid_unit_prefix", f"Приставка недопустима для единицы: {normalized}", span)
             fail_limit("unknown_unit", f"Неизвестная единица: {normalized}", span)
 
-        prefix, factor, base = matches[0]
+        return matches[0]
+
+    def describe(self, name: str, span: Span | None = None) -> UnitDefinition:
+        """Find the definition that supplies a name's dimension and kind."""
+        definition, _ = self._lookup(name, span)
+        return definition
+
+    def resolve(
+        self, name: str, *, limits: EvaluationLimits | None = None, budget: EvaluationBudget | None = None,
+        span: Span | None = None,
+    ) -> UnitDefinition:
+        policy = unit_budget(limits, budget)
+        base, prefix_data = self._lookup(name, span)
+        if prefix_data is None:
+            check_scale_limit(base.scale, policy.limits, span)
+            if base.has_offset:
+                check_scale_limit(base.offset, policy.limits, span)
+            return base
+
+        from sympy import Integer
+
+        prefix, exponent = prefix_data
+        factor = Integer(10) ** exponent
         scale = scale_operation("*", factor, base.scale, policy, span)
         interval_name = prefix + base.interval_name if base.interval_name else None
         return UnitDefinition(
@@ -190,7 +204,7 @@ class UnitRegistry:
 
 
 def _builtin(
-    name: str, dimension: Dimension, scale: int | sp.Expr = 1, *,
+    name: str, dimension: Dimension, scale: int | Fraction = 1, *,
     symbol: str | None = None, aliases: tuple[str, ...] = (), prefixes: bool = True,
     source: str = "BIPM SI Brochure",
 ) -> UnitDefinition:
@@ -220,7 +234,7 @@ SI_REGISTRY = UnitRegistry((
                    allow_prefixes=True, interval_name="delta_K", source="BIPM SI Brochure"),
     _builtin("mol", AMOUNT),
     _builtin("cd", LUMINOUS_INTENSITY),
-    _builtin("g", MASS, sp.Rational(1, 1000)),
+    _builtin("g", MASS, Fraction(1, 1000)),
     _builtin("t", MASS, 1000),
     _builtin("Hz", _FREQUENCY),
     _builtin("N", _FORCE),
@@ -241,32 +255,36 @@ SI_REGISTRY = UnitRegistry((
     _builtin("Gy", _DOSE),
     _builtin("Sv", _DOSE),
     _builtin("kat", AMOUNT / TIME),
-    _builtin("L", _VOLUME, sp.Rational(1, 1000), aliases=("l",)),
+    _builtin("L", _VOLUME, Fraction(1, 1000), aliases=("l",)),
     _builtin("min", TIME, 60, prefixes=False),
     _builtin("h", TIME, 3600, prefixes=False),
     _builtin("day", TIME, 86400, symbol="d", prefixes=False),
-    _builtin("inch", LENGTH, sp.Rational(127, 5000), symbol="in", prefixes=False, source="NIST SP 811"),
-    _builtin("ft", LENGTH, sp.Rational(381, 1250), prefixes=False, source="NIST SP 811"),
+    _builtin("inch", LENGTH, Fraction(127, 5000), symbol="in", prefixes=False, source="NIST SP 811"),
+    _builtin("ft", LENGTH, Fraction(381, 1250), prefixes=False, source="NIST SP 811"),
     _builtin("ha", _AREA, 10000, prefixes=False),
     _builtin("bar", _PRESSURE, 100000, source="NIST SP 811"),
     _builtin("atm", _PRESSURE, 101325, prefixes=False, source="CGPM 1954, Resolution 4"),
-    _builtin("eV", _ENERGY, sp.Rational(1602176634, 10**28)),
+    _builtin("eV", _ENERGY, Fraction(1602176634, 10**28)),
     _builtin("Wh", _ENERGY, 3600, source="BIPM SI Brochure, W·h"),
     _builtin("Ah", _CHARGE, 3600, source="BIPM SI Brochure, A·h"),
-    UnitDefinition("degC", "degC", "°C", TEMPERATURE, offset=sp.Rational("273.15"),
+    UnitDefinition("degC", "degC", "°C", TEMPERATURE, offset=Fraction("273.15"),
                    kind=UnitKind.ABSOLUTE_TEMPERATURE, interval_name="delta_degC", source="BIPM SI Brochure"),
-    UnitDefinition("degF", "degF", "°F", TEMPERATURE, sp.Rational(5, 9), sp.Rational(45967, 180),
+    UnitDefinition("degF", "degF", "°F", TEMPERATURE, Fraction(5, 9), Fraction(45967, 180),
                    kind=UnitKind.ABSOLUTE_TEMPERATURE, interval_name="delta_degF", source="NIST SP 811"),
     UnitDefinition("delta_K", "delta_K", "ΔK", TEMPERATURE, kind=UnitKind.TEMPERATURE_INTERVAL,
                    allow_prefixes=True, source="BIPM SI Brochure"),
     UnitDefinition("delta_degC", "delta_degC", "Δ°C", TEMPERATURE, kind=UnitKind.TEMPERATURE_INTERVAL,
                    source="BIPM SI Brochure"),
-    UnitDefinition("delta_degF", "delta_degF", "Δ°F", TEMPERATURE, sp.Rational(5, 9),
+    UnitDefinition("delta_degF", "delta_degF", "Δ°F", TEMPERATURE, Fraction(5, 9),
                    kind=UnitKind.TEMPERATURE_INTERVAL, source="NIST SP 811"),
     UnitDefinition("rad", "rad", "rad", DIMENSIONLESS, kind=UnitKind.ANGLE,
                    allow_prefixes=True, source="BIPM SI Brochure"),
-    UnitDefinition("deg", "deg", "°", DIMENSIONLESS, sp.pi/180, kind=UnitKind.ANGLE, source="BIPM SI Brochure"),
-    UnitDefinition("rev", "rev", "rev", DIMENSIONLESS, 2*sp.pi, kind=UnitKind.ANGLE, source="1 rev = 360 deg"),
-    UnitDefinition("arcmin", "arcmin", "′", DIMENSIONLESS, sp.pi/10800, kind=UnitKind.ANGLE, source="BIPM SI Brochure"),
-    UnitDefinition("arcsec", "arcsec", "″", DIMENSIONLESS, sp.pi/648000, kind=UnitKind.ANGLE, source="BIPM SI Brochure"),
+    UnitDefinition("deg", "deg", "°", DIMENSIONLESS, Fraction(1, 180), kind=UnitKind.ANGLE,
+                   source="BIPM SI Brochure", scale_times_pi=True),
+    UnitDefinition("rev", "rev", "rev", DIMENSIONLESS, 2, kind=UnitKind.ANGLE,
+                   source="1 rev = 360 deg", scale_times_pi=True),
+    UnitDefinition("arcmin", "arcmin", "′", DIMENSIONLESS, Fraction(1, 10800), kind=UnitKind.ANGLE,
+                   source="BIPM SI Brochure", scale_times_pi=True),
+    UnitDefinition("arcsec", "arcsec", "″", DIMENSIONLESS, Fraction(1, 648000), kind=UnitKind.ANGLE,
+                   source="BIPM SI Brochure", scale_times_pi=True),
 ))

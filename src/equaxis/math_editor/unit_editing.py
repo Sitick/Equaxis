@@ -7,13 +7,12 @@ from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits
 from equaxis.units.parser import UnitSyntax, UnitSyntaxKind, parse_unit_draft, parse_unit_syntax
 from equaxis.units.constants import builtin_constant
 
-from .cursor import Cursor, Position, _at_edge, _is_text, positions
+from .cursor import Cursor, Position, _at_edge, _is_text, editing_context, positions
 from .editing import CommandResult, EditorState, _commit, _finished_operand, _leaf_cursor, replace_selection
 from .model import (
     EMPTY, Address, Editable, EditIssue, EditNode, Kind, Placeholder,
     get_at, name, unit_draft,
 )
-from .navigation import editing_context
 from .selection import SubtreeRange, TextRange
 
 
@@ -152,9 +151,12 @@ def paste_unit_fragment(
 
 
 def type_unit(state: EditorState, character: str) -> CommandResult | None:
-    target = unit_range(state)
-    if target is None:
+    if (target := unit_range(state)) is None:
         return None
+    return type_unit_at(state, character, target)
+
+
+def type_unit_at(state: EditorState, character: str, target: UnitRange) -> CommandResult:
     if character == "}":
         return close_unit(state, target.path)
     if character == ")" and state.cursor == Cursor(target.path, Position.AFTER):
@@ -298,7 +300,7 @@ def _operand(state: EditorState) -> tuple[Address, Editable] | None:
 def insert_unit(state: EditorState, source: str = "", *, convert: bool = False) -> CommandResult:
     if (target := unit_range(state)) is not None:
         if not source:
-            return type_unit(state, "{")
+            return type_unit_at(state, "{", target)
         if state.selected is None:
             node = get_at(state.tree, state.cursor.address)
             if isinstance(node, EditNode) and node.kind == Kind.UNIT_SYMBOL:

@@ -1,69 +1,46 @@
 """Convert supported SymPy values to bounded Equaxis notation without computing them."""
 
-from dataclasses import dataclass, field, replace
-import json
+from __future__ import annotations
 
-import sympy as sp
+from dataclasses import replace
+from functools import cache
+import json
+from typing import TYPE_CHECKING
 
 from equaxis.units.constants import BUILTIN_CONSTANTS
 from equaxis.units import SI_REGISTRY, UnitDefinition, UnitKind
+from equaxis.units.display import base_unit_source
 from equaxis.units.parser import parse_unit_syntax
 
 from .ast import AttachUnit, Binary, Call, ConstantReference, Expression, Group, MatrixLiteral, Name, Number, Unary, UnitReference
-from .context import RESERVED_NAMES
+from .identifiers import RESERVED_NAMES
 from .diagnostics import Diagnostic, EngineError
-from .formatting import _integer_text, base_unit_source
-from .functions import FUNCTIONS as BUILTIN_FUNCTIONS, SYMBOLIC_FUNCTIONS, SYMBOLIC_RESULT_FUNCTIONS
-from .limits import ARITHMETIC, DEFAULT_LIMITS, EvaluationBudget, EvaluationLimits, check_output_length
+from .functions import FUNCTIONS as BUILTIN_FUNCTIONS, MAX_TAYLOR_ORDER, SYMBOLIC_FUNCTIONS, symbolic_result_functions
+from .limits import ARITHMETIC, EvaluationBudget, EvaluationLimits, check_output_length, integer_text
 from .matrix_display import MatrixDisplayUnits, unit_source
 from .parser import parse
+from .presentation import (
+    MAX_VECTOR_COPY_BYTES, VECTOR_PREVIEW_EDGE, VECTOR_PREVIEW_THRESHOLD,
+    RemainderPresentation, SymbolicPresentation, VectorPreview, dimensional_coordinate, unsigned_expression,
+)
 from .serializer import serialize
-from .series import MAX_TAYLOR_ORDER
-from .symbolic import SymbolicValue
-from .symbolic_matrix import SymbolicMatrix
 from .undefined import UndefinedValue
 from .validation import normalize_name
-from .vector_presentation import MAX_VECTOR_COPY_BYTES, VECTOR_PREVIEW_EDGE, VECTOR_PREVIEW_THRESHOLD, VectorPreview
+from .vector_presentation import vector_copy_fits
+
+if TYPE_CHECKING:
+    import sympy as sp
+
+    from .symbolic import SymbolicValue
+    from .symbolic_matrix import SymbolicMatrix
 
 
-_CONSTANTS = {item.number: item.identifier for item in BUILTIN_CONSTANTS.values() if item.unit is None}
-_LOG_BASES = {sp.Integer(2): "log2", sp.Integer(10): "log10"}
-FORMAL_EXPRESSION_NOTICE = (
-    "Результат со свободными символами формален. Преобразования могут менять область определения выражения."
-)
+@cache
+def _constants():
+    return {item.number: item.identifier for item in BUILTIN_CONSTANTS.values() if item.unit_source is None}
 
 
-@dataclass(frozen=True)
-class RemainderPresentation:
-    variable: str
-    center: Expression
-    order: int
-
-    @property
-    def expression(self) -> Expression:
-        variable, _, unit = self.variable.partition("{")
-        base = _coordinate_expression(variable, unit[:-1]) if unit else Name(variable)
-        if self.center != Number("0"):
-            center = self.center
-            negative, center = _unsigned(center)
-            base = Binary("+" if negative else "-", base, center)
-        return base if self.order == 1 else Binary("^", Group(base) if isinstance(base, Binary) else base,
-                                                  Number(str(self.order)))
-
-    def as_text(self, *, limits: EvaluationLimits = DEFAULT_LIMITS) -> str:
-        return f"O({serialize(self.expression, limits=limits)})"
-
-
-@dataclass(frozen=True)
-class SymbolicPresentation:
-    expression: Expression = field(compare=False)
-    has_free_symbols: bool
-    transformed: bool = False
-    infinity: int = 0
-    remainder: RemainderPresentation | None = None
-    taylor: bool = False
-    formal: bool = False
-    has_dimensional_coordinates: bool = False
+_LOG_BASES = {2: "log2", 10: "log10"}
 
 
 def _unsupported() -> EngineError:
@@ -72,12 +49,6 @@ def _unsupported() -> EngineError:
 
 def _call(name: str, *args: Expression) -> Call:
     return Call(Name(name), args)
-
-
-def _unsigned(node: Expression) -> tuple[bool, Expression]:
-    if isinstance(node, Unary) and node.operator == "-":
-        return True, node.operand
-    return False, node
 
 
 def parse_symbolic_presentation(source: str, limits: EvaluationLimits, *, transformed: bool = False,
@@ -113,7 +84,9 @@ def parse_symbolic_presentation(source: str, limits: EvaluationLimits, *, transf
                 pass
             case Name(identifier) if identifier not in RESERVED_NAMES:
                 has_free_symbols = True
-            case ConstantReference(Name(identifier)) if identifier in _CONSTANTS.values():
+            case ConstantReference(Name(identifier)) if (
+                identifier in BUILTIN_CONSTANTS and BUILTIN_CONSTANTS[identifier].unit_source is None
+            ):
                 pass
             case Group(operand) | Unary("+" | "-", operand):
                 pending.append(operand)
@@ -156,10 +129,14 @@ def parse_symbolic_presentation(source: str, limits: EvaluationLimits, *, transf
 
 
 def _expression(number: sp.Expr, budget: EvaluationBudget, coordinates=()) -> Expression:
+    import sympy as sp
+
+    constants = _constants()
+    result_functions = symbolic_result_functions()
     limits = budget.limits
 
     def integer(number: int) -> Number:
-        return Number(_integer_text(number, min(limits.max_literal_digits, limits.max_output_length)))
+        return Number(integer_text(number, min(limits.max_literal_digits, limits.max_output_length)))
 
     physical = {symbol: base_unit_source(dimension, kind) for symbol, dimension, kind in coordinates}
 
@@ -178,22 +155,22 @@ def _expression(number: sp.Expr, budget: EvaluationBudget, coordinates=()) -> Ex
             node = Number(literal.removeprefix("-"))
             return Unary("-", node) if literal.startswith("-") else node
         if item in physical:
-            return _coordinate_expression(item.name.partition("@")[0], physical[item])
+            return dimensional_coordinate(item.name.partition("@")[0], physical[item])
         if type(item) is sp.Symbol:
             return Name(item.name)
-        if (identifier := _CONSTANTS.get(item)) is not None:
+        if (identifier := constants.get(item)) is not None:
             return ConstantReference(Name(identifier))
         if type(item) is sp.Add:
             first, *terms = item.args
             total = convert(first, depth + 1)
             for term in terms:
-                negative, operand = _unsigned(convert(term, depth + 1))
+                negative, operand = unsigned_expression(convert(term, depth + 1))
                 total = Binary("-" if negative else "+", total, operand)
             return total
         if type(item) is sp.Mul:
             negative, product = False, None
             for term in item.args:
-                sign, operand = _unsigned(convert(term, depth + 1))
+                sign, operand = unsigned_expression(convert(term, depth + 1))
                 negative ^= sign
                 if product is None or product == Number("1"):
                     product = operand
@@ -216,19 +193,14 @@ def _expression(number: sp.Expr, budget: EvaluationBudget, coordinates=()) -> Ex
                 return _call(name, convert(item.args[0], depth + 1))
         if item.func is sp.exp:
             return Binary("^", convert(sp.E, depth + 1), convert(item.args[0], depth + 1))
-        if (name := SYMBOLIC_RESULT_FUNCTIONS.get(type(item))) is not None:
+        if (name := result_functions.get(type(item))) is not None:
             return _call(name, *(convert(arg, depth + 1) for arg in item.args))
         raise _unsupported()
 
     return convert(number)
 
 
-def _coordinate_expression(name: str, unit: str) -> Expression:
-    reference = UnitReference(unit)
-    return Binary("/", AttachUnit(Name(name), reference), AttachUnit(Number("1"), reference))
-
-
-def _dimensional_expression(value: SymbolicValue, budget: EvaluationBudget, *, base: bool = False,
+def _dimensional_expression(value: "SymbolicValue", budget: EvaluationBudget, *, base: bool = False,
                             infinity: int = 0, series: bool = False, attach: bool = True,
                             fraction_form: bool = False) -> Expression:
     number = value.number
@@ -255,7 +227,9 @@ def _dimensional_expression(value: SymbolicValue, budget: EvaluationBudget, *, b
     return AttachUnit(expression, UnitReference(source)) if source and attach else expression
 
 
-def symbolic_presentation(value: SymbolicValue, budget: EvaluationBudget, *, base: bool = False) -> tuple[str, SymbolicPresentation]:
+def symbolic_presentation(value: "SymbolicValue", budget: EvaluationBudget, *, base: bool = False) -> tuple[str, SymbolicPresentation]:
+    import sympy as sp
+
     limits = budget.limits
     if value.number in (sp.oo, -sp.oo):
         direction = 1 if value.number is sp.oo else -1
@@ -279,7 +253,7 @@ def symbolic_presentation(value: SymbolicValue, budget: EvaluationBudget, *, bas
 
 
 def symbolic_matrix_presentation(
-    value: SymbolicMatrix, budget: EvaluationBudget, *, base: bool = False,
+    value: "SymbolicMatrix", budget: EvaluationBudget, *, base: bool = False,
     units: MatrixDisplayUnits,
 ) -> tuple[str, SymbolicPresentation, VectorPreview | None]:
     limits = budget.limits
@@ -339,7 +313,7 @@ def symbolic_matrix_presentation(
             complete = f"[[{joined}]]" if value.rows == 1 else f"[{joined}]"
             if units.common_source:
                 complete += "{" + units.common_source + "}"
-            if len(json.dumps([complete, None], ensure_ascii=True)) <= MAX_VECTOR_COPY_BYTES:
+            if vector_copy_fits(complete, None):
                 copy = complete
     except EngineError:
         # A complete copy may exceed its resource policy while the preview fits.

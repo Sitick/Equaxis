@@ -7,12 +7,12 @@ from sympy.polys.polyerrors import PolynomialError
 
 from .ast import Span
 from .diagnostics import Diagnostic, EngineError
-from .functions import FUNCTIONS, SYMBOLIC_RESULT_FUNCTIONS, SymbolicTransformation
+from .functions import FUNCTIONS, SymbolicTransformation, symbolic_result_functions
 from .limits import EvaluationBudget, EvaluationLimits, check_number, fail_limit
 
 
-TRANSFORMATION_NOTICE = "Формальное преобразование может менять область определения исходного выражения."
 _RATIONAL_OPERATIONS = {"simplify", "factor", "cancel", "apart"}
+SYMBOLIC_RESULT_FUNCTIONS = symbolic_result_functions()
 _LOG_BASES = {sp.S(2): "log2", sp.S(10): "log10"}
 _ScalarOperation = Callable[[str, tuple[sp.Expr, ...]], sp.Expr]
 

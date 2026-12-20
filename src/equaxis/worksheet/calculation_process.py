@@ -1,75 +1,91 @@
 """Persistent document worker, bounded frames and latest-revision scheduling."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from itertools import islice
 from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from equaxis.engine import ComputationMode, Diagnostic, DisplaySettings
 from equaxis.engine.isolated import worker_python
-from equaxis.math_editor.evaluation_process import EvaluationProcess
+from equaxis.engine.limits import EvaluationLimits
+from equaxis.math_editor.evaluation_process import WorkerTransport
 from .calculation_controller import CalculationController
 from .calculation_protocol import (
-    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, _read_reply_data, _format_data, _snapshot_data,
+    MAX_REPLY_BYTES, MAX_REQUEST_BYTES, CalculationReply, ReplyBasis, RequestTag, _read_reply_data, _format_data, _snapshot_data,
 )
 from .model import Worksheet
-from .session_protocol import frame, read_frame
+from .session_protocol import CHUNK_REGIONS, frame, read_frame
 from .settings import DEFAULT_DEBOUNCE_MS, validate_debounce_ms
-from .plot import PlotRegion
-from .plot_calculation import PLOT_TIME_SECONDS
+from .plot import PLOT_TIME_SECONDS, PlotRegion
 
 
-class DocumentProcess(EvaluationProcess):
+@dataclass(frozen=True)
+class _DocumentRequest:
+    tag: RequestTag
+    operation: str
+    limits: EvaluationLimits
+
+
+class DocumentProcess(WorkerTransport):
     reply_limit = MAX_REPLY_BYTES
 
     def __init__(self, parent=None, *, command=None):
         super().__init__(parent, command=command or [
             worker_python(), '-I', '-B', '-m', 'equaxis.worksheet._calculation_worker', '--session',
         ])
-        self.tag = None
-        self.operation = 'calculate'
-        self.session_id = None
         self.statistics = {}
+        self._reset_session()
+
+    def _reset_session(self):
+        self.session_id = None
+        self._request = None
+        self._calculation_limits = None
+        self._pending_payload = None
+        self._reusable = False
         self._chunks = []
         self._reply_bytes = 0
-        self._draining = False
-        self._cached_records = ()
         self._reply_basis = None
 
     @property
+    def busy(self):
+        return self._request is not None
+
+    @property
+    def accepts_output(self):
+        return self.busy or self.session_id is not None
+
+    @property
+    def consumed_reply_bytes(self):
+        return self._reply_bytes
+
+    @property
     def ready(self):
-        return self.session_id is not None and not self.idle and self._display is None
+        return self.session_id is not None and self.running and not self.busy
+
+    @property
+    def can_format(self):
+        return self._reusable and self.ready
 
     def start_document(self, snapshot, *, full=True):
         assert self.idle or self.ready
         payload = _snapshot_data(snapshot)
         payload['full'] = full
-        self.tag = snapshot.tag
-        self.operation = 'calculate'
-        self._revision = snapshot.tag.revision
-        self._display = DisplaySettings()
-        self._limits = snapshot.limits
-        self._request_id = snapshot.tag.request_id
-        self._requires_id = True
-        self._payload = payload
-        self._chunks = []
-        self._reply_bytes = 0
+        self._calculation_limits = snapshot.limits
+        self._request = _DocumentRequest(snapshot.tag, 'calculate', snapshot.limits)
+        self._pending_payload = payload
         plot_time = PLOT_TIME_SECONDS if any(isinstance(r, PlotRegion) for r in snapshot.document.regions) else 0
-        self._timeout.start(round((snapshot.pass_limits.timeout_seconds + plot_time) * 1000))
+        self._wait_for_reply(round((snapshot.pass_limits.timeout_seconds + plot_time) * 1000))
         if self.idle:
-            self.session_id = None
-            self._buffer = b''
-            self._cached_records = ()
-            self._reply_basis = None
-            self._process.start(self._command[0], self._command[1:])
+            self._start_process()
         else:
             self._send_pending()
 
     def _started(self):
-        # Ready arrives after Python and its mathematical libraries have loaded.
-        pass
+        if not self.busy:
+            self.cancel()
 
     def _send_pending(self):
-        payload, self._payload = self._payload, None
+        payload, self._pending_payload = self._pending_payload, None
         if payload is not None:
             encoded = frame(self.session_id, 'request', payload)
             if len(encoded) > MAX_REQUEST_BYTES:
@@ -79,52 +95,34 @@ class DocumentProcess(EvaluationProcess):
 
     def format_document(self, tag, calculation_request, preferences):
         assert self.can_format
-        self.tag = tag
-        self.operation = 'format'
-        self._revision = tag.revision
-        self._request_id = tag.request_id
-        self._display = DisplaySettings()
-        self._chunks = []
-        self._reply_bytes = 0
-        self._timeout.start(5000)
-        encoded = frame(self.session_id, 'request', _format_data(tag, calculation_request, preferences))
-        if len(encoded) > MAX_REQUEST_BYTES:
-            self._fail('calculation_request_error', 'Превышен размер запроса сессии')
-        else:
-            self._write(encoded)
+        self._request = _DocumentRequest(tag, 'format', self._calculation_limits)
+        self._pending_payload = _format_data(tag, calculation_request, preferences)
+        self._wait_for_reply(5000)
+        self._send_pending()
 
     def reset_cache(self):
         if not self.ready:
             return False
+        self.statistics = {}
         self._reusable = False
-        self._cached_records = ()
         self._reply_basis = None
         self._write(frame(self.session_id, 'reset'))
         return True
 
     def _decode_reply(self, data):
-        result = _read_reply_data(data, limits=self._limits, basis=self._reply_basis)
-        if result.tag != self.tag or result.operation != self.operation:
+        request = self._request
+        result = _read_reply_data(data, limits=request.limits, basis=self._reply_basis)
+        if result.tag != request.tag or result.operation != request.operation:
             raise ValueError('Mismatched calculation tag')
         return result
 
-    def _read(self):
-        self._buffer += bytes(self._process.readAllStandardOutput())
-        if len(self._buffer) + self._reply_bytes > MAX_REPLY_BYTES:
-            self._fail('worker_failed', 'Превышен размер ответа вычислителя')
-            return
-        if not self._draining:
-            self._drain()
-
-    def _drain(self):
-        self._draining = False
+    def _drain(self, *, final=False):
         started = monotonic()
         try:
-            while b'\n' in self._buffer:
-                line, _, self._buffer = self._buffer.partition(b'\n')
+            while (line := self._next_line()) is not None:
                 envelope = read_frame(line)
                 if envelope['kind'] == 'ready':
-                    if self.session_id is not None or self._display is None or envelope['payload'] is not None:
+                    if self.session_id is not None or not self.busy or envelope['payload'] is not None:
                         raise ValueError('Unexpected ready frame')
                     self.session_id = envelope['session_id']
                     self._send_pending()
@@ -133,20 +131,22 @@ class DocumentProcess(EvaluationProcess):
                 elif envelope['kind'] == 'ack':
                     if envelope['payload'] is not None:
                         raise ValueError('Invalid reset acknowledgement')
-                elif envelope['kind'] in ('chunk', 'complete') and self._display is not None:
+                elif envelope['kind'] in ('chunk', 'complete') and self.busy:
+                    request = self._request
                     self._reply_bytes += len(line) + 1
                     payload = envelope['payload']
                     if envelope['kind'] == 'complete':
                         count = payload.pop('region_count')
                         prefix = payload.pop('prefix_count')
                         self.statistics = payload.pop('cache_statistics')
-                        if (type(count) is not int or type(prefix) is not int or not 0 <= prefix <= len(self._cached_records)
+                        cached = self._reply_basis.regions if self._reply_basis is not None else {}
+                        if (type(count) is not int or type(prefix) is not int or not 0 <= prefix <= len(cached)
                             or count != prefix + len(self._chunks) or not isinstance(self.statistics, dict)
-                            or self.operation == 'format' and prefix):
+                            or request.operation == 'format' and prefix):
                             raise ValueError('Invalid reply completion')
                     reply = self._decode_reply(payload)
                     if envelope['kind'] == 'chunk':
-                        if not 1 <= len(reply.regions) <= 32:
+                        if not 1 <= len(reply.regions) <= CHUNK_REGIONS:
                             raise ValueError('Invalid chunk length')
                         self._chunks.extend(reply.regions)
                     else:
@@ -154,48 +154,37 @@ class DocumentProcess(EvaluationProcess):
                             raise ValueError('Unexpected completion records')
                         if prefix and (not reply.completed or self._reply_basis is None or not self._reply_basis.matches(reply.tag)):
                             raise ValueError('Unexpected reused reply prefix')
-                        reply = replace(reply, regions=(*self._cached_records[:prefix], *self._chunks))
+                        reply = replace(reply, regions=(*islice(cached.values(), prefix), *self._chunks))
                         if reply.completed:
-                            if self.operation == 'calculate':
-                                self._cached_records = reply.regions
+                            if request.operation == 'calculate':
                                 self._reply_basis = ReplyBasis.from_results(reply.tag, reply.regions)
                             else:
-                                updated = {r.region_id:r for r in reply.regions}
-                                self._cached_records = tuple(updated.get(r.region_id,r) for r in self._cached_records)
-                                if self._reply_basis is not None:
-                                    self._reply_basis = ReplyBasis.from_results(self._reply_basis.tag, self._cached_records)
-                        elif self.operation == 'calculate':
+                                for record in reply.regions:
+                                    if record.region_id in cached:
+                                        cached[record.region_id] = record
+                        else:
                             self._reply_basis = None
                         self._chunks = []
-                        revision, display = self._revision, self._display
-                        self._display = None
-                        self._timeout.stop()
+                        self._request = None
+                        self._reply_received()
                         self._reusable = reply.completed
                         self._reply_bytes = 0
-                        self.replied.emit(revision, display, reply)
-                        self.available.emit()
+                        self.replied.emit(request.tag.revision, DisplaySettings(), reply)
+                        self._notify_available()
                 else:
                     raise ValueError('Unexpected session message')
-                if monotonic() - started >= 0.006 and b'\n' in self._buffer:
-                    self._draining = True
-                    QTimer.singleShot(0, self, self._drain)
+                if not final and monotonic() - started >= 0.006 and self._has_line():
+                    self._defer_read()
                     break
         except (ValueError, TypeError, KeyError, IndexError, RecursionError):
             self._fail('worker_failed', 'Некорректный ответ вычислителя')
 
-    def _can_reuse(self, result):
-        return result.completed
-
-    def _failure(self, diagnostic):
-        return CalculationReply(self.tag, completed=False, diagnostic=diagnostic, operation=self.operation)
-
-    def cancel(self):
-        super().cancel()
-        self.session_id = None
-        self._chunks = []
-        self._reply_bytes = 0
-        self._cached_records = ()
-        self._reply_basis = None
+    def _failure_reply(self, diagnostic):
+        request = self._request
+        if request is None:
+            return None
+        reply = CalculationReply(request.tag, completed=False, diagnostic=diagnostic, operation=request.operation)
+        return request.tag.revision, DisplaySettings(), reply
 
 
 class WorksheetCalculation(QObject):
@@ -309,7 +298,7 @@ class WorksheetCalculation(QObject):
                 self.changed.emit()
                 self._request(full=True)
                 return True
-            if self._worker is not None and self._worker._display is not None and not self._obsolete.isActive():
+            if self._worker is not None and self._worker.busy and not self._obsolete.isActive():
                 self._obsolete.start()
             if self.automatic:
                 self._schedule()
@@ -335,13 +324,13 @@ class WorksheetCalculation(QObject):
     def _request(self, *, full, **options):
         self._debounce.stop()
         self._pending = self.controller.start(full=full, **options), full
-        if self._worker is not None and self._worker._display is not None and not self._obsolete.isActive():
+        if self._worker is not None and self._worker.busy and not self._obsolete.isActive():
             self._obsolete.start()
         self.changed.emit()
         self._start_pending()
 
     def _abort_obsolete(self):
-        if self._worker is not None and self._worker._display is not None:
+        if self._worker is not None and self._worker.busy:
             self._worker.cancel()
 
     def _start_pending(self):
@@ -399,10 +388,12 @@ class WorksheetCalculation(QObject):
         self._pending = None
         self._debounce.stop()
         self._obsolete.stop()
-        worker, self._worker = self._worker, None
         self._source_document = document
         self.controller = CalculationController(self._effective_document(document))
-        if worker is not None:
+        if self._worker is not None and not (
+            self.automatic and self.controller.document.calculation_regions and self._worker.reset_cache()
+        ):
+            worker, self._worker = self._worker, None
             worker.replied.disconnect(self._receive)
             worker.available.disconnect(self._worker_available)
             worker.close()

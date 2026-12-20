@@ -10,7 +10,7 @@ from .ast import (
     Group, IndexAssignment, IndexExpression, MatrixLiteral, Name, Node, Number, NumericResult, Span, Statement, SymbolicResult, Unary,
     UnitDefinitionStatement, UnitReference, RangeExpression, Vectorize,
 )
-from .context import LOGICAL_KEYWORDS, ORIGIN_NAME, RESERVED_NAMES, formal_symbol_argument
+from .identifiers import LOGICAL_KEYWORDS, ORIGIN_NAME, RESERVED_NAMES, formal_symbol_argument
 from .diagnostics import Diagnostic, EngineError
 from .functions import SYMBOLIC_TRANSFORMATIONS
 from .limits import ARITHMETIC, DEFAULT_LIMITS, EvaluationLimits, check_ast

@@ -3,16 +3,19 @@
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from math import log10
+from struct import Struct
 import re
 from typing import Literal
 from uuid import uuid4
 
 from equaxis.engine.limits import DEFAULT_LIMITS
-from equaxis.engine.context import RESERVED_NAMES
+from equaxis.engine.identifiers import RESERVED_NAMES
 from equaxis.engine.validation import normalize_name
-from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH
+from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH, UnitKind
+from equaxis.units.dimensions import DIMENSIONLESS, Dimension
 from equaxis.units.parser import parse_unit_syntax
-from equaxis.engine import EngineError
+from equaxis.engine import Diagnostic, EngineError, parse
+from equaxis.engine.ast import Expression, NumericResult
 
 from .regions import Position
 from .settings import finite_number, validate_region_id
@@ -478,3 +481,82 @@ def plot_fields(region: PlotRegion) -> dict:
 
 
 PLOT_DISPLAY_FIELDS = {"x_axis": PlotAxisSettings, "y_axis": PlotAxisSettings, "appearance": PlotAppearance}
+
+
+POINT = Struct("<dd")
+MAX_PASS_PLOT_POINTS = 600_000
+MAX_PASS_PLOT_OPERATIONS = 5_000_000
+PLOT_TIME_SECONDS = 10
+PLOT_TIMEOUT = "plot_timeout"
+# Leave headroom for auto-range padding and the ViewBox's pixel transform.
+MAX_RENDER_COORDINATE = 1e307
+MIN_RENDER_SPAN = 1e-300
+
+
+@dataclass(frozen=True)
+class PlotPoints:
+    """Interleaved little-endian float64 pairs for display and worker transport."""
+
+    data: bytes
+    validity: bytes | None = None  # One byte per sample, omitted when every sample is valid.
+
+    def __len__(self):
+        return len(self.data) // POINT.size
+
+    @property
+    def valid_count(self) -> int:
+        return len(self) if self.validity is None else self.validity.count(b"\x01")
+
+
+@dataclass(frozen=True)
+class PlotAxis:
+    dimension: Dimension
+    unit: str = ""
+
+    @property
+    def kind(self) -> UnitKind:
+        # A unit on a zero-dimension curve axis denotes an angle.
+        return UnitKind.ANGLE if self.dimension == DIMENSIONLESS and self.unit else UnitKind.LINEAR
+
+
+@dataclass(frozen=True)
+class CurveResult:
+    id: str
+    points: PlotPoints | None = None
+    diagnostic: Diagnostic | None = None
+
+
+@dataclass(frozen=True)
+class PlotResult:
+    curves: tuple[CurveResult, ...]
+    axes: tuple[PlotAxis, PlotAxis] | None = None
+
+    @property
+    def point_count(self):
+        return sum(len(curve.points) for curve in self.curves if curve.points is not None)
+
+    @property
+    def single_points(self):
+        return self.curves[0].points if len(self.curves) == 1 else None
+
+
+def _plot_source_error(code, message):
+    return EngineError(Diagnostic(code, message))
+
+
+def parse_plot_expression(source, *, limits, parser=parse):
+    if not source.strip():
+        raise _plot_source_error("plot_no_data", "Укажите выражение")
+    node = parser(source, limits=limits)
+    if isinstance(node, NumericResult):
+        node = node.expression
+    if not isinstance(node, Expression):
+        raise _plot_source_error("plot_expression_required", "Источник должен быть выражением без присваивания или определения")
+    return node
+
+
+def plot_parameter(source: str) -> str:
+    name = normalize_name(source.strip())
+    if name is None or name in RESERVED_NAMES:
+        raise _plot_source_error("plot_parameter", "Укажите допустимое, незарезервированное имя аргумента")
+    return name

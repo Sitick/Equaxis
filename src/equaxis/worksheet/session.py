@@ -82,6 +82,22 @@ class WorksheetSession:
     def is_modified(self) -> bool:
         return (self._saved_point != self.save_point() or self.document.regions != self._committed_regions)
 
+    def recovery_document(self) -> Worksheet | None:
+        if not self.is_modified:
+            return None
+        if self.active_id is not None and self._before is None:
+            region = self.document.region(self.active_id)
+            if self._empty_new_region(region):
+                regions = tuple(item for item in self.document.regions if item.id != region.id)
+                if self._saved_point == self.save_point() and regions == self._committed_regions:
+                    return None
+                return replace(self.document, regions=regions)
+        return self.document
+
+    @staticmethod
+    def _empty_new_region(region: MathRegion | TextRegion) -> bool:
+        return not region.plain_text.strip() if isinstance(region, TextRegion) else region.tree == EMPTY
+
     def save_point(self) -> SavePoint:
         return SavePoint(self.history.state, self._persistent_settings())
 
@@ -183,7 +199,7 @@ class WorksheetSession:
         identifier = self.active_id
         after = self.document.region(identifier)
         before = self._before
-        if before is None and (not after.plain_text.strip() if isinstance(after,TextRegion) else after.tree == EMPTY):
+        if before is None and self._empty_new_region(after):
             self.document = self.document.remove_region(identifier)
             self.states.pop(identifier, None)
             after = None
@@ -310,9 +326,6 @@ class WorksheetSession:
         self._resize_region = region
         self._resize_preview = region
         self.mode = Interaction.RESIZING
-
-    def preview_width(self,width,bypass=False):
-        return self.preview_size(width, 0, bypass)
 
     def preview_size(self, width, height, bypass=False, *, pages=None, margin_tolerance=0):
         if self.mode != Interaction.RESIZING:
@@ -562,26 +575,27 @@ class WorksheetSession:
             self.states.pop(identifier, None)
             self._record(before, "Изменить отображение решателя")
 
-    def undo_document(self) -> None:
-        self._history_step(False)
+    def undo_document(self) -> DocumentCommand | None:
+        return self._history_step(False)
 
-    def redo_document(self) -> None:
-        self._history_step(True)
+    def redo_document(self) -> DocumentCommand | None:
+        return self._history_step(True)
 
-    def _history_step(self, forward: bool) -> None:
+    def _history_step(self, forward: bool) -> DocumentCommand | None:
         if self.active_id is not None or self.context == CommandContext.GESTURE:
             raise ValueError("Document history is unavailable during an active operation")
         command = self.history.redo(self.document.regions) if forward else self.history.undo(self.document.regions)
         if command is None:
-            return
+            return None
         regions = command.after if forward else command.before
         if command.before_settings:
             self.document = self._apply_settings(command.after_settings if forward else command.before_settings)
             self.document = replace(self.document, regions=regions)
             self._changed(command, "redo" if forward else "undo")
-            return
+            return command
         self.document = replace(self.document, regions=regions)
         valid = {r.id for r in self.document.regions}
         self.states = {key: value for key, value in self.states.items() if key in valid}
         self.select_many(command.affected_ids & valid)
         self._changed(command, "redo" if forward else "undo")
+        return command

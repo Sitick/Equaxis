@@ -5,6 +5,7 @@ import base64
 import json
 import math
 
+from equaxis._json_validation import check_depth
 from equaxis.engine import Diagnostic, EngineError
 from equaxis.engine.isolated import (
     PROTOCOL_VERSION as ISOLATED_VERSION, IsolatedResult, IsolatedStatus, _decode_dimension, _encode_dimension,
@@ -13,15 +14,17 @@ from equaxis.engine.isolated import (
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits, calculation_limits
 from equaxis.engine.settings import CalculationSettings, DisplaySettings
 from equaxis.engine.validation import normalize_name
-from equaxis.math_editor.clipboard import _check_json_depth, decode_tree, encode_tree
-from equaxis.units import DIMENSIONLESS, UnitKind, parse_unit
+from equaxis.math_editor.clipboard import ClipboardError, decode_tree, encode_tree
+from equaxis.units import DIMENSIONLESS, UnitKind
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH
-from equaxis.units.parser import parse_unit_syntax
+from equaxis.units.parser import parse_unit_syntax, unit_signature
 
 from .calculation import BindingTrace, PassLimits, PassResult, RegionResult, ResultPhase, document_pass_limits
 from .model import Worksheet
-from .plot import MAX_CURVES, MAX_PLOT_POINTS, PlotRegion, read_series, series_fields
-from .plot_calculation import MAX_PASS_PLOT_POINTS, POINT, CurveResult, PlotAxis, PlotPoints, PlotResult
+from .plot import (
+    MAX_CURVES, MAX_PASS_PLOT_POINTS, MAX_PLOT_POINTS, POINT, CurveResult, PlotAxis, PlotPoints, PlotRegion,
+    PlotResult, read_series, series_fields,
+)
 from .regions import MathRegion, Position, RegionDisplay
 from .settings import MAX_REGION_ID_LENGTH
 
@@ -88,10 +91,16 @@ def read_message(payload: bytes, maximum: int) -> dict:
     if not isinstance(payload, bytes) or len(payload) > maximum:
         raise ValueError("Invalid calculation message size")
     text = payload.decode("utf-8")
-    _check_json_depth(text, DEFAULT_LIMITS.max_ast_depth + 40)
+    check_message_depth(text)
     def invalid_constant(value):
         raise ValueError(f"Non-finite JSON constant: {value}")
     return json.loads(text, object_pairs_hook=_unique_fields, parse_constant=invalid_constant)
+
+
+def check_message_depth(text: str, *, envelope_depth: int = 0):
+    check_depth(text, envelope_depth + 1 + 2 * (DEFAULT_LIMITS.max_ast_depth + 40),
+                ClipboardError("Превышена глубина формулы в буфере обмена"),
+                unbalanced=ClipboardError("Повреждённые данные формулы в буфере обмена"))
 
 
 def _message_tag(data) -> RequestTag:
@@ -195,17 +204,9 @@ def _read_snapshot_data(data) -> CalculationSnapshot:
     return CalculationSnapshot(tag, document, limits, pass_limits)
 
 
-def encode_format(tag: RequestTag, calculation_request: int, preferences: dict[str, RegionDisplay]) -> bytes:
-    return message(_format_data(tag, calculation_request, preferences), MAX_REQUEST_BYTES)
-
-
 def _format_data(tag, calculation_request, preferences):
     return {"version": VERSION, **asdict(tag), "operation": "format", "calculation_request": calculation_request,
             "regions": {key: display_data(value) for key, value in preferences.items()}}
-
-
-def decode_format(payload: bytes):
-    return _read_format_data(read_message(payload, MAX_REQUEST_BYTES))
 
 
 def _read_format_data(data):
@@ -404,7 +405,7 @@ def _read_plot(data, limits, previous, request, point_sources):
             if unit:
                 try:
                     parse_unit_syntax(unit)
-                    if dimension == DIMENSIONLESS and parse_unit(unit).kind is not UnitKind.ANGLE:
+                    if dimension == DIMENSIONLESS and unit_signature(unit)[1] is not UnitKind.ANGLE:
                         raise ValueError("Invalid angular plot axis unit")
                 except EngineError as error:
                     raise ValueError("Invalid plot axis unit syntax") from error

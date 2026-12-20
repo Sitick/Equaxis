@@ -18,15 +18,15 @@ from .model import Editable, EditNode, Kind
 _REFORMATTABLE = (IsolatedStatus.VALUE, IsolatedStatus.FORMAT_ERROR)
 
 
-class EvaluationProcess(QObject):
-    reply_limit = MAX_ISOLATED_REPLY_BYTES
+class WorkerTransport(QObject):
+    """Own a QProcess, its deadline, and the lifetime of buffered stdout."""
+
     replied = Signal(int, object, object)
     available = Signal()
 
-    def __init__(self, parent: QObject | None = None, *, timeout_ms: int = 5000, command: list[str] | None = None):
+    def __init__(self, parent, *, command):
         super().__init__(parent)
-        self._command = isolated_session_command() if command is None else command
-        self._timeout_ms = timeout_ms
+        self._command = command
         self._process = QProcess(self)
         self._process.started.connect(self._started)
         self._process.readyReadStandardOutput.connect(self._read)
@@ -36,23 +36,139 @@ class EvaluationProcess(QObject):
         self._timeout = QTimer(self)
         self._timeout.setSingleShot(True)
         self._timeout.timeout.connect(self._expired)
-        self._revision: int | None = None
-        self._display: DisplaySettings | None = None
-        self._payload = b""
+        self._read_timer = QTimer(self)
+        self._read_timer.setSingleShot(True)
+        self._read_timer.timeout.connect(self._drain)
         self._buffer = b""
-        self._reusable = False
-        self._limits = DEFAULT_LIMITS
-        self._next_id = 0
-        self._request_id: int | None = None
-        self._requires_id = False
+        self._finishing = self._closing = False
 
     @property
     def idle(self) -> bool:
-        return self._process.state() == QProcess.ProcessState.NotRunning
+        return not self._finishing and self._process.state() == QProcess.ProcessState.NotRunning
+
+    @property
+    def running(self) -> bool:
+        return not self._finishing and self._process.state() == QProcess.ProcessState.Running
+
+    @property
+    def accepts_output(self) -> bool:
+        return self.busy
+
+    @property
+    def consumed_reply_bytes(self) -> int:
+        return 0
+
+    def _start_process(self) -> None:
+        self._process.start(self._command[0], self._command[1:])
+
+    def _wait_for_reply(self, timeout_ms) -> None:
+        self._timeout.start(timeout_ms)
+
+    def _reply_received(self) -> None:
+        self._timeout.stop()
+
+    def _clear_output(self) -> None:
+        self._read_timer.stop()
+        self._buffer = b""
+
+    def _next_line(self) -> bytes | None:
+        line, delimiter, rest = self._buffer.partition(b"\n")
+        if not delimiter:
+            return None
+        self._buffer = rest
+        return line
+
+    def _has_line(self) -> bool:
+        return b"\n" in self._buffer
+
+    def _has_extra_output(self) -> bool:
+        return bool(self._buffer.strip())
+
+    def _defer_read(self) -> None:
+        self._read_timer.start(0)
+
+    def _collect_output(self) -> bool:
+        chunk = bytes(self._process.readAllStandardOutput())
+        if not self.accepts_output:
+            return False
+        self._buffer += chunk
+        if len(self._buffer) + self.consumed_reply_bytes > self.reply_limit:
+            self._fail("worker_failed", "Превышен размер ответа вычислителя")
+            return False
+        return True
+
+    def _read(self) -> None:
+        if self._collect_output() and not self._read_timer.isActive():
+            self._drain()
+
+    def _write(self, payload: bytes) -> None:
+        if self._process.write(payload) == -1:
+            self._fail("worker_failed", "Не удалось отправить запрос вычислителю")
+
+    def cancel(self) -> None:
+        self._reply_received()
+        self._clear_output()
+        self._reset_session()
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.kill()
+
+    def close(self) -> None:
+        self._closing = True
+        self.cancel()
+        if not self.idle:
+            self._process.waitForFinished(1000)
+
+    def _fail(self, code: str, message: str) -> None:
+        failure = self._failure_reply(Diagnostic(code, message))
+        self.cancel()
+        if failure is not None:
+            self.replied.emit(*failure)
+
+    def _expired(self) -> None:
+        self._fail("evaluation_timeout", "Истекло время ожидания вычисления")
+
+    def _process_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._finished()
+
+    def _notify_available(self) -> None:
+        if not (self._finishing or self._closing):
+            self.available.emit()
+
+    def _finished(self, *_: object) -> None:
+        # A reply emitted while draining the last bytes must not start another
+        # request until the terminating session has released all its state.
+        self._finishing = True
+        self._read_timer.stop()
+        try:
+            if self._collect_output():
+                self._drain(final=True)
+            if self.busy:
+                self._fail("worker_failed", "Процесс вычислителя завершился без ответа")
+            else:
+                self.cancel()
+        finally:
+            self._finishing = False
+        self._notify_available()
+
+
+class EvaluationProcess(WorkerTransport):
+    reply_limit = MAX_ISOLATED_REPLY_BYTES
+
+    def __init__(self, parent: QObject | None = None, *, timeout_ms: int = 5000, command: list[str] | None = None):
+        super().__init__(parent, command=isolated_session_command() if command is None else command)
+        self._timeout_ms = timeout_ms
+        self._limits = DEFAULT_LIMITS
+        self._next_id = 0
+        self._reset_session()
+
+    @property
+    def busy(self) -> bool:
+        return self._display is not None
 
     @property
     def can_format(self) -> bool:
-        return self._reusable and self._display is None and not self.idle
+        return self._reusable and not self.busy and self.running
 
     def _number_request(self, *, required: bool) -> int:
         self._next_id += 1
@@ -70,55 +186,35 @@ class EvaluationProcess(QObject):
         self._payload = request.encode(
             display, unit=unit, request_id=self._number_request(required=unit is not None or request.catalog_only),
         )
-        self._timeout.start(self._timeout_ms)
-        self._process.start(self._command[0], self._command[1:])
+        self._wait_for_reply(self._timeout_ms)
+        self._start_process()
 
     def reformat(self, display: DisplaySettings, *, unit: str | None = None) -> None:
         assert self.can_format
         self._display = display
-        self._timeout.start(self._timeout_ms)
+        self._wait_for_reply(self._timeout_ms)
         self._write(format_request(display, unit=unit, request_id=self._number_request(required=True)))
 
-    def cancel(self) -> None:
-        self._timeout.stop()
+    def _reset_session(self) -> None:
         self._revision = self._display = None
         self._request_id = None
-        self._payload = self._buffer = b""
-        self._reusable = False
-        if not self.idle:
-            self._process.kill()
-
-    def close(self) -> None:
-        self.cancel()
-        if not self.idle:
-            self._process.waitForFinished(1000)
+        self._payload = b""
+        self._requires_id = self._reusable = False
 
     def _started(self) -> None:
-        if self._revision is None:
-            self._process.kill()
-            return
-        payload, self._payload = self._payload, b""
-        self._write(payload)
+        if self.busy:
+            payload, self._payload = self._payload, b""
+            self._write(payload)
+        else:
+            self.cancel()
 
-    def _write(self, payload: bytes) -> None:
-        if self._process.write(payload) == -1:
-            self._fail("worker_failed", "Не удалось отправить запрос вычислителю")
-
-    def _read(self) -> None:
-        chunk = bytes(self._process.readAllStandardOutput())
-        if self._revision is None or self._display is None:
-            return
-        self._buffer += chunk
-        if len(self._buffer) > self.reply_limit:
-            self._fail("worker_failed", "Превышен размер ответа вычислителя")
-            return
-        line, delimiter, rest = self._buffer.partition(b"\n")
-        if not delimiter:
+    def _drain(self, *, final=False) -> None:
+        if not self.busy or (line := self._next_line()) is None:
             return
         try:
-            if rest.strip():
+            if self._has_extra_output():
                 raise ValueError("Unexpected extra reply")
-            result = self._decode_reply(line)
+            result = decode_isolated_result(line, limits=self._limits)
             if (result.request_id is not None or self._requires_id) and result.request_id != self._request_id:
                 raise ValueError("Mismatched request identifier")
         except (ValueError, TypeError, KeyError, IndexError, RecursionError):
@@ -126,39 +222,15 @@ class EvaluationProcess(QObject):
             return
         revision, display = self._revision, self._display
         self._display = None
-        self._buffer = b""
-        self._timeout.stop()
-        self._reusable = self._can_reuse(result)
+        self._clear_output()
+        self._reply_received()
+        self._reusable = result.status in _REFORMATTABLE
         self.replied.emit(revision, display, result)
 
-    def _fail(self, code: str, message: str) -> None:
-        revision, display = self._revision, self._display
-        self.cancel()
-        if revision is not None and display is not None:
-            self.replied.emit(revision, display, self._failure(Diagnostic(code, message)))
-
-    def _decode_reply(self, line):
-        return decode_isolated_result(line, limits=self._limits)
-
-    def _can_reuse(self, result):
-        return result.status in _REFORMATTABLE
-
-    def _failure(self, diagnostic):
-        return isolated_failure(diagnostic)
-
-    def _expired(self) -> None:
-        self._fail("evaluation_timeout", "Истекло время ожидания вычисления")
-
-    def _process_error(self, error: QProcess.ProcessError) -> None:
-        if error == QProcess.ProcessError.FailedToStart:
-            self._finished()
-
-    def _finished(self, *_: object) -> None:
-        self._read()
-        if self._display is not None:
-            self._fail("worker_failed", "Процесс вычислителя завершился без ответа")
-        self._reusable = False
-        self.available.emit()
+    def _failure_reply(self, diagnostic):
+        if self.busy:
+            return self._revision, self._display, isolated_failure(diagnostic)
+        return None
 
 
 class QtEvaluation(QObject):

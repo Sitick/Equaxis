@@ -9,12 +9,13 @@ from equaxis.units.constants import BUILTIN_CONSTANTS
 from .ast import Span
 from .calculus_limit import directed_limit
 from .diagnostics import Diagnostic, EngineError
-from .functions import SYMBOLIC_RESULT_FUNCTIONS
+from .functions import symbolic_result_functions
 from .limits import EvaluationBudget, check_number
 from .symbolic_transformations import check_symbolic_size
 
 
 _CONSTANTS = frozenset(item.number for item in BUILTIN_CONSTANTS.values() if item.unit is None)
+SYMBOLIC_RESULT_FUNCTIONS = symbolic_result_functions()
 _ERROR_FUNCTIONS = {sp.erf: "erf", sp.erfc: "erfc", sp.erfi: "erfi"}
 _QUADRATURE_FUNCTIONS = {
     sp.sin: "sin", sp.cos: "cos", sp.sinh: "sinh", sp.cosh: "cosh",

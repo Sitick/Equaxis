@@ -8,18 +8,17 @@ from equaxis.engine.functions import SERIES_TRANSFORMATIONS, SYMBOLIC_TRANSFORMA
 from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationLimits
 from equaxis.units.constants import builtin_constant
 
-from .cursor import Cursor, Position, _at_edge, parameters_owner
+from .cursor import Cursor, Position, _at_edge, editing_context, parameters_owner
 from .editing import (
-    CommandResult, EditorState, _commit, _finished_operand, _insert_infix, _leaf_cursor,
-    _linear_parent, delete_character, delete_selection, remove_definition_parameters, replace_selection,
+    CommandResult, EditorState, _commit, _finished_operand, _insert_infix, _insert_leaf_character, _leaf_cursor,
+    _linear_parent, delete_character, edit_text, remove_definition_parameters, replace_selection,
 )
-from .navigation import editing_context
 from .selection import DefinitionParametersRange, IndexRange, LinearRange, MatrixRange, SubtreeRange, TextRange
 from .model import (
     CALCULUS_KINDS, EMPTY, Address, Editable, EditIssue, EditNode, Kind, Placeholder, _RESULT_KINDS, _STATEMENTS, _UNIT_PARTS, call, get_at, group, indexed,
     _walk, name, number, replace_at, root, square_root, to_ast,
 )
-from .unit_editing import declare_unit, delete_unit, type_unit, unit_range
+from .unit_editing import declare_unit, delete_unit, insert_unit, type_unit, type_unit_at, unit_range
 
 
 class Command(StrEnum):
@@ -327,6 +326,35 @@ _SOLVER_TEMPLATES = {
 }
 
 
+def insert_character(state: EditorState, character: str) -> EditorState:
+    """Apply one character from the input method, preserving unfinished tokens."""
+    if len(character) != 1:
+        return state
+    if (result := type_unit(state, character)) is not None:
+        return result.state
+    if character == "{":
+        return insert_unit(state).state
+    if character == " " and state.tree == name("unit") and _leaf_cursor(state).offset == 4:
+        return declare_unit(state).state
+    return insert_math_character(state, character)
+
+
+def insert_math_character(state: EditorState, character: str) -> EditorState:
+    """Insert a character once the current position has been routed to math input."""
+    selected = state.selected
+    if isinstance(selected, (IndexRange, MatrixRange)):
+        return state
+    if isinstance(selected, TextRange):
+        return edit_text(state, selected, character).state
+    if isinstance(selected, (SubtreeRange, LinearRange)):
+        removed = delete_selection(state)
+        if removed.issue is not None:
+            return state
+        inserted = insert_character(removed.state, character)
+        return state if inserted is removed.state else inserted
+    return _insert_leaf_character(state, character)
+
+
 def execute(
     state: EditorState, command: Command, *, limits: EvaluationLimits = DEFAULT_LIMITS,
 ) -> CommandResult:
@@ -341,7 +369,6 @@ def execute(
     if command == Command.TOGGLE_VECTORIZE_UNDEFINED:
         return toggle_vectorize_undefined(state, limits=limits)
     if command == Command.NAME_SUBSCRIPT:
-        from .editing import insert_character
         if state.selected is not None:
             if not isinstance(state.selected, SubtreeRange) or not isinstance(state.selected.extract(state.tree),EditNode) or state.selected.extract(state.tree).kind != Kind.NAME:
                 return _reject(state,'invalid_name_subscript','Индекс имени требует имени или пустой позиции')
@@ -359,10 +386,9 @@ def execute(
             return CommandResult(state.move(Cursor(path,Position.TEXT,split+1)))
         state=state.move(Cursor(path,Position.TEXT,len(node.token)))
         return CommandResult(insert_character(state,'_'))
-    if unit_range(state) is not None:
+    if (target := unit_range(state)) is not None:
         if command in (Command.FRACTION, Command.POWER, Command.OPEN, Command.CLOSE):
-            if (result := type_unit(state, command.value)) is not None:
-                return result
+            return type_unit_at(state, command.value, target)
         return _reject(state, "invalid_unit_operation", "Операция не входит в грамматику физических единиц")
     selected = state.selected
     if isinstance(selected, (IndexRange, MatrixRange)):
@@ -688,6 +714,15 @@ def _close_index(state: EditorState, limits: EvaluationLimits) -> CommandResult:
     return _reject(state, "no_open_delimiter", "Курсор находится вне индексного выражения")
 
 
+def delete_selection(state: EditorState) -> CommandResult:
+    selected = state.selected
+    if isinstance(selected, DefinitionParametersRange):
+        return remove_definition_parameters(state, selected.address)
+    if selected is not None and (result := delete_unit(state, backward=True)) is not None:
+        return result
+    return replace_selection(state, "" if isinstance(selected, TextRange) else EMPTY)
+
+
 def delete(state: EditorState, *, backward: bool) -> CommandResult:
     selected = state.selected
     if isinstance(selected, SubtreeRange):
@@ -827,7 +862,6 @@ def punctuation(
     if symbol == '>' and prefix is not None and prefix.symbol == '-' and prefix.result.state is state:
         return execute(prefix.before, Command.SYMBOLIC_RESULT), None
     if symbol in ('.', '-'):
-        from .editing import insert_character
         result = CommandResult(insert_character(state, symbol))
         return result, PunctuationPrefix(symbol, state, result)
     if symbol == "=" and prefix is not None and prefix.symbol in (*_PAIRS, ':') and prefix.result.state is state:

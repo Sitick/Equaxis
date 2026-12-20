@@ -1,7 +1,9 @@
 """Shared formatting of cached immutable values, without executing source expressions."""
 
+from collections.abc import Sequence
 from dataclasses import replace
-from sympy import Expr, Float
+
+from sympy import Expr, Float, ImmutableMatrix
 from equaxis.units import SI_REGISTRY, UnitKind
 from equaxis.units.definitions import MAX_UNIT_SOURCE_LENGTH
 from equaxis.units.constants import BUILTIN_CONSTANTS
@@ -9,11 +11,15 @@ from equaxis.units.parser import parse_unit, parse_unit_syntax
 from equaxis.units.registry import UnitRegistry
 from .context import BooleanValue, MatrixValue, QuantityMatrixValue, QuantityValue, ScalarValue, Value
 from .diagnostics import Diagnostic, EngineError
-from .formatting import _format_quantity, _format_quantity_matrix, _quantity_matrix_units, format_matrix, format_value
-from .isolated import IsolatedResult, IsolatedStatus, MatrixCellPresentation, MatrixPresentation, PresentationKind
-from .limits import EvaluationBudget, fail_limit
+from .formatting import _format_quantity, _format_quantity_matrix, _matrix_cells, _quantity_matrix_units, format_matrix, format_value
+from .limits import EvaluationBudget, check_output_length, fail_limit
 from .matrix_display import CellUnits, MatrixDisplayUnits, compatible_cell_units, matrix_display_unit, unit_source
-from .presentation import NumericPresentation, QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, UnitPresentation
+from .presentation import (
+    MAX_VECTOR_COPY_BYTES, VECTOR_PREVIEW_EDGE, VECTOR_PREVIEW_THRESHOLD, IsolatedResult, IsolatedStatus,
+    MatrixCellPresentation, MatrixPresentation, NumericPresentation, PresentationKind,
+    QuantityMatrixCellPresentation, QuantityMatrixPresentation, QuantityPresentation, UnitPresentation, VectorPreview,
+)
+from .presentation_text import clipboard_matrix_text, result_text, unit_text
 from .quantity_matrix_arithmetic import QuantityMatrixArithmetic
 from .settings import ComputationMode, DisplaySettings
 from .sequence import ResultValue
@@ -21,6 +27,7 @@ from .symbolic import SymbolicUndefined, SymbolicValue
 from .symbolic_matrix import SymbolicMatrix
 from .symbolic_presentation import parse_symbolic_presentation, symbolic_matrix_presentation, symbolic_presentation
 from .undefined import UndefinedValue
+from .vector_presentation import vector_copy_fits
 
 
 def _presentation(value: Value, display: DisplaySettings, result: IsolatedResult, budget: EvaluationBudget,
@@ -46,8 +53,8 @@ def _format_presentation(value: Value, display: DisplaySettings, result: Isolate
                          budget: EvaluationBudget, *, overrides) -> IsolatedResult:
     limits = budget.limits
     try:
-        from .vector_presentation import is_large_vector, vector_presentation
-        if is_large_vector(value):
+        if (isinstance(value, (MatrixValue, QuantityMatrixValue)) and min(value.shape) == 1
+                and max(value.shape) > VECTOR_PREVIEW_THRESHOLD):
             return vector_presentation(value, display, result, budget, overrides=overrides)
         if isinstance(value, QuantityValue):
             text, number, symbol = _format_quantity(value, display, limits, budget)
@@ -109,6 +116,86 @@ def _quantity_matrix(
     default = unit_source(selection.default, dimension, value.homogeneous_kind) if dimension is not None else None
     return replace(result, text=text, kind=PresentationKind.QUANTITY_MATRIX, quantity_matrix=matrix,
                    dimension=dimension, matrix_default_unit=default)
+
+
+def _sample(value: MatrixValue, indices: Sequence[int]) -> MatrixValue:
+    digits = value.cell_significant_digits
+    return MatrixValue(ImmutableMatrix(1, len(indices), [value.matrix[i] for i in indices]),
+                       settings=value.settings, limits=value.limits,
+                       cell_significant_digits=tuple(digits[i] for i in indices) if digits is not None else None,
+                       undefined_indices=frozenset(j for j, i in enumerate(indices) if i in value.undefined_indices),
+                       unknown_dimension_indices=frozenset(j for j, i in enumerate(indices) if i in value.unknown_dimension_indices))
+
+
+def vector_presentation(
+    value: MatrixValue | QuantityMatrixValue, display: DisplaySettings, result: IsolatedResult,
+    budget: EvaluationBudget, *, overrides=None,
+) -> IsolatedResult:
+    size = len(value.matrix)
+    edge = VECTOR_PREVIEW_EDGE
+    common = None
+    sample = None
+    matrix_sample = None
+    dimension = None
+    default_unit = None
+    if isinstance(value, QuantityMatrixValue):
+        selection = _quantity_matrix_units(value, display, budget, overrides)
+        display_sample = _quantity_matrix(value, display, IsolatedResult(), budget, selection,
+                                          indices=(*range(edge), *range(size - edge, size)))
+        sample = display_sample.quantity_matrix
+        common = sample.common_unit
+        dimension = display_sample.dimension
+        default_unit = display_sample.matrix_default_unit
+        rows, cols = (1, edge) if value.rows == 1 else (edge, 1)
+        half = replace(sample, rows=rows, cols=cols, common_unit=None)
+        head = replace(display_sample, quantity_matrix=replace(half, cells=sample.cells[:edge]))
+        tail = replace(display_sample, quantity_matrix=replace(half, cells=sample.cells[edge:]))
+    else:
+        head = _presentation(_sample(value, range(edge)), display, IsolatedResult(), budget)
+        tail = _presentation(_sample(value, range(size - edge, size)), display, IsolatedResult(), budget)
+    if head.diagnostic is not None or tail.diagnostic is not None:
+        return replace(result, diagnostic=head.diagnostic or tail.diagnostic, status=IsolatedStatus.FORMAT_ERROR)
+    if head.matrix is not None and tail.matrix is not None:
+        rows, cols = (1, 2 * edge) if value.rows == 1 else (2 * edge, 1)
+        matrix_sample = replace(head.matrix, rows=rows, cols=cols, cells=head.matrix.cells + tail.matrix.cells)
+    suffix = f" {unit_text(common)}" if common is not None else ""
+    text = f'{result_text(head)} … {result_text(tail)}{suffix}  ({value.rows}×{value.cols})'
+    check_output_length(len(text), budget.limits.max_output_length)
+
+    # Complete text is bounded independently of visible text. No full cell layout or
+    # canonical array crosses the process boundary. Failure never turns into truncation.
+    copy_text = number_text = None
+    policy = replace(budget.limits, max_output_length=MAX_VECTOR_COPY_BYTES)
+    complete = numbers = None
+    if isinstance(value, MatrixValue):
+        # Every cell has at least one character. Count the brackets and
+        # separators of the actual clipboard layout before formatting cells.
+        minimum_length = 3 * size if value.rows == 1 else 6 * size - 1
+        if minimum_length <= MAX_VECTOR_COPY_BYTES:
+            try:
+                cells = _matrix_cells(value, display, policy)
+            except EngineError:
+                pass
+            else:
+                complete = clipboard_matrix_text(value.rows, value.cols, cells)
+    else:
+        copy_budget = EvaluationBudget(policy)
+        copy_budget.remaining = budget.remaining
+        try:
+            full = _quantity_matrix(value, display, IsolatedResult(), copy_budget, selection)
+        except EngineError:
+            full = None
+        budget.consume(None, budget.remaining - copy_budget.remaining)
+        if full is not None:
+            complete = result_text(full)
+            numbers = result_text(full, numbers_only=True)
+            numbers = None if numbers == complete else numbers
+    if complete is not None and vector_copy_fits(complete, numbers):
+        copy_text, number_text = complete, numbers
+    return replace(result, text=text, kind=PresentationKind.VECTOR_PREVIEW,
+                   vector_preview=VectorPreview(value.rows, value.cols, common, copy_text, number_text,
+                                                len(value.undefined_indices), sample, matrix_sample),
+                   dimension=dimension, matrix_default_unit=default_unit)
 
 
 def _with_display_unit(value: Value, source: str, registry: UnitRegistry, budget: EvaluationBudget) -> Value:

@@ -407,11 +407,11 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QLibraryInfo
 from PySide6.QtGui import QImageReader
-from PySide6 import QtPrintSupport, QtWidgets
+from PySide6 import QtPrintSupport, QtSvg, QtWidgets
 import equaxis, numpy, pyqtgraph
 
 root = Path(sys.prefix).resolve()
-for module in (equaxis, numpy, pyqtgraph, QtPrintSupport, QtWidgets):
+for module in (equaxis, numpy, pyqtgraph, QtPrintSupport, QtSvg, QtWidgets):
     if not any(parent.samefile(root) for parent in Path(module.__file__).parents):
         raise RuntimeError(f"Module loaded outside the venv: {module.__file__}")
 plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms" / "qwindows.dll"

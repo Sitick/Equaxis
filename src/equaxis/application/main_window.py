@@ -13,11 +13,11 @@ from PySide6.QtWidgets import (
 from equaxis.document_io.revision import FileRevision
 from equaxis.engine import EngineError
 from equaxis.engine.ast import DerivativeNotation, DiscreteNotation, LimitDirection
-from equaxis.engine.functions import SERIES_TRANSFORMATIONS, SYMBOLIC_TRANSFORMATIONS
-from equaxis.engine.limits import DEFAULT_LIMITS, EvaluationBudget
-from equaxis.engine.matrix_display import VectorOrientation, matrix_display_unit
-from equaxis.engine.series import SERIES_NOTICE
-from equaxis.engine.symbolic_transformations import TRANSFORMATION_NOTICE
+from equaxis.engine.functions import (
+    MAX_TAYLOR_ORDER, SERIES_NOTICE, SERIES_TRANSFORMATIONS, SYMBOLIC_TRANSFORMATIONS, TRANSFORMATION_NOTICE,
+)
+from equaxis.engine.limits import DEFAULT_LIMITS
+from equaxis.engine.matrix_display import VectorOrientation, check_matrix_unit_signature
 from equaxis.math_editor.catalog_dialog import CatalogDialog
 from equaxis.math_editor.diagnostic_location import diagnostic_text
 from equaxis.math_editor.layout import layout_calculus_operator
@@ -33,7 +33,7 @@ from equaxis.worksheet.image_item import has_image_data, read_image_clipboard, r
 from equaxis.worksheet.pages import MARGIN_SNAP_PIXELS, PageSettings, PageViewSettings
 from equaxis.worksheet.geometry import display_to_mm, snap_position
 from equaxis.worksheet.controller import CommandRouter
-from equaxis.worksheet.session import CommandContext, Interaction, WorksheetSession
+from equaxis.worksheet.session import CommandContext, Interaction, RegionEdit, WorksheetSession
 from equaxis.worksheet.clipboard import MIME_TYPE as REGIONS_MIME, MAX_BYTES, decode_regions, encode_regions, instantiate_regions
 from equaxis.math_editor.clipboard import ClipboardError, EXPRESSION_MIME_TYPES, MIME_TYPE as EXPRESSION_MIME, encode_tree, plain_expression
 from equaxis.math_editor.cursor_layout import CursorGeometry
@@ -52,7 +52,7 @@ from .settings import (
     InterfaceSettings, LAYOUT_VERSION, ensure_accessible, theme_palette,
     user_display_defaults, save_user_display_defaults, user_text_defaults, save_user_text_defaults,
 )
-from .help_content import CHANGELOG, FUNCTIONS, HOME, SHORTCUTS
+from .help_content import CHANGELOG, FUNCTIONS, HOME, LICENSES, SHORTCUTS
 from .toolbars import action_grid, configure_action_menu, dock, toolbar
 from .worksheet_controls import WorksheetControls
 from .greek_panel import greek_panel
@@ -66,7 +66,7 @@ from equaxis.worksheet.order import ordered_regions
 from equaxis.worksheet.result_clipboard import ResultCopyMode, copy_results_text, copyable_symbolic_expression, has_current_result
 from equaxis.engine import CalculationSettings, ComputationMode
 from equaxis.units.display import base_unit_source
-from equaxis.units.parser import parse_unit
+from equaxis.units.parser import unit_signature
 from dataclasses import replace
 from equaxis.worksheet.text import TextRegion, TextParagraph, TextRun, TextFormat, TextStyle
 from equaxis.worksheet.text_editor import TextEditor
@@ -108,7 +108,8 @@ class MainWindow(QMainWindow):
         return self.active_region_id is not None and isinstance(self.document.region(self.active_region_id),TextRegion)
 
     def __init__(self, *, settings: QSettings | None = None, document: Worksheet | None = None,
-                 automatic: bool | None = None, source_document: Worksheet | None = None) -> None:
+                 automatic: bool | None = None, source_document: Worksheet | None = None,
+                 formula_layouts=None) -> None:
         super().__init__()
         # The Windows native dark style can ignore a light palette for menu/button text.
         # Fusion honours both application themes while retaining the native Qt platform.
@@ -143,7 +144,8 @@ class MainWindow(QMainWindow):
         self._pasting = False
         self._paste_anchors: set[tuple[float, float]] = set()
         self.theme = "system"
-        self.view = WorksheetView(self.document, self, plot_antialias=self.interface_settings.store.value(
+        self.view = WorksheetView(self.document, self, formula_layouts=formula_layouts,
+                                  plot_antialias=self.interface_settings.store.value(
             "application/plot/antialias", True, type=bool))
         self.setCentralWidget(self.view)
         self.editor = WorksheetEditor(self.view.viewport())
@@ -321,11 +323,11 @@ class MainWindow(QMainWindow):
             lambda: self.copy_results(ResultCopyMode.FORMULA_RESULT))
         self.copy_number_action = self._action('copy_number', 'Копировать числовое значение без единицы',
             lambda: self.copy_results(ResultCopyMode.NUMBER))
-        self.copy_polynomial_action = self._action('copy_polynomial', 'Копировать полином без остаточного члена',
+        self.copy_polynomial_action = self._action('copy_polynomial', 'Полином без O(…)',
             lambda: self.copy_results(ResultCopyMode.POLYNOMIAL))
         self.result_copy_actions = (self.copy_result_action, self.copy_formula_result_action,
                                     self.copy_number_action, self.copy_polynomial_action)
-        self.editor.result_copy_actions = self.result_copy_actions
+        self.editor.context_menu_requested.connect(self._editor_formula_context_menu)
         self.cut_action = self._action("cut", "Вырезать", self.cut, QKeySequence.StandardKey.Cut)
         self.undo_action = self._action("undo", "Отменить", self.undo, QKeySequence.StandardKey.Undo)
         self.redo_action = self._action("redo", "Повторить", self.redo)
@@ -371,6 +373,7 @@ class MainWindow(QMainWindow):
             self._action("help_shortcuts", "Горячие клавиши", lambda: self._show_help(SHORTCUTS)),
             self._action("help_examples", "Примеры расчётов…", self._show_examples),
             self._action("help_changelog", "История изменений", lambda: self._show_help(CHANGELOG)),
+            self._action("help_licenses", "Лицензии", lambda: self._show_help(LICENSES)),
             self._action("about", "О программе", self._show_about),
         ])
 
@@ -405,11 +408,13 @@ class MainWindow(QMainWindow):
         }
         self.toolbars["main"] = toolbar(self, "main", "Основная панель", [
             self.new_document_action, self.open_document_action, self.save_document_action,
-            self.new_math_action, self.new_plot_action, self.undo_action, self.redo_action,
+            self.undo_action, self.redo_action])
+        self.toolbars["plot"] = toolbar(self, "plot", "Графики", [self.new_plot_action])
+        self.toolbars["calculation"] = toolbar(self, "calculation", "Вычисления", [
             self.recalculate_action, self.stop_calculation_action, self.automatic_action])
         self.computation_mode = computation_mode_combo()
         self.computation_mode.activated.connect(self._select_computation_mode)
-        self.toolbars["main"].addWidget(self.computation_mode)
+        self.toolbars["calculation"].addWidget(self.computation_mode)
         self.addToolBarBreak()
         insert_menu = self.menus["Вставка"]
         self.insert_menus = []
@@ -509,7 +514,7 @@ class MainWindow(QMainWindow):
     def _series_tooltip(name: str, syntax: str) -> str:
         return (f"{SYMBOLIC_TRANSFORMATIONS[name].title}\n{syntax}\n"
                 "Центр — конечная вещественная точка. Центр 0 задаёт разложение Маклорена.\n"
-                "Порядок — максимальная степень от 0 до 20 включительно.\n" + SERIES_NOTICE)
+                f"Порядок — максимальная степень от 0 до {MAX_TAYLOR_ORDER} включительно.\n" + SERIES_NOTICE)
 
     def _build_solver_tools(self, menu) -> None:
         solve = self.math.add("solve", "solve()", self._insert_solve)
@@ -695,36 +700,79 @@ class MainWindow(QMainWindow):
             self.text_editor.show_menu(self.view.viewport().mapToGlobal(point))
             return
         item = self.view.region_item_at(point)
+        select_on_action = isinstance(item, FormulaItem) and item.region.id not in self.session.selected_ids
         if item is not None:
-            if item.region.id not in self.session.selected_ids:
+            if not select_on_action and item.region.id not in self.session.selected_ids:
                 self.select_region(item.region.id)
         elif self.active_region_id is None:
             scene = self.view.document_point(QPointF(point))
             if abs(scene.x()) <= MAX_COORDINATE_MM and abs(scene.y()) <= MAX_COORDINATE_MM:
                 self.place_insertion(Position(scene.x(), scene.y()))
         menu = QMenu(self.view)
-        if self.session.selected_ids:
-            menu.addActions([self.edit_region_action, self.copy_action, *self.result_copy_actions,
-                             self.cut_action, self.delete_action])
+
+        def targeted(callback):
+            if select_on_action:
+                self.select_region(item.region.id)
+            callback()
+
+        def add_actions(container, actions, states=None):
+            if not select_on_action:
+                container.addActions(actions)
+                return
+            for action in actions:
+                enabled = states.get(action, True) if states is not None else True
+                if action is self.copy_polynomial_action and not enabled:
+                    continue
+                name = action.text()
+                if not action.shortcut().isEmpty():
+                    name += "\t" + action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                proxy = container.addAction(action.icon(), name, lambda checked=False, act=action: targeted(act.trigger))
+                proxy.setEnabled(enabled)
+
+        if self.session.selected_ids or select_on_action:
+            states = None
+            if select_on_action:
+                identifier = item.region.id
+                records = self.calculation.controller.results_for_copy((identifier,))
+                record = self.calculation.controller.results.get(identifier)
+                states = dict.fromkeys(self.result_copy_actions, has_current_result(records.get(identifier)))
+                states[self.copy_polynomial_action] = copyable_symbolic_expression(
+                    (identifier,), records, polynomial=True) is not None
+                states[self.result_unit_action] = (record is not None and record.phase == ResultPhase.SUCCESS
+                                                   and record.presentation is not None
+                                                   and record.presentation.dimension is not None)
+                states[self.reset_cell_units_action] = bool(item.region.display.cell_units)
+            add_actions(menu, [self.edit_region_action, self.copy_action])
+            if not isinstance(item, FormulaItem):
+                menu.addActions(self.result_copy_actions)
+            add_actions(menu, [self.cut_action, self.delete_action])
             if isinstance(item, FormulaItem):
-                label = "Отключить вычисление" if item.region.enabled else "Включить вычисление"
-                menu.addAction(label, lambda: self._toggle_math_enabled(item.region.id))
+                copy_menu = self._formula_copy_menu(menu, item)
+                add_actions(copy_menu, self.result_copy_actions, states)
+                calculation = self._formula_calculation_menu(
+                    menu, item, lambda: targeted(lambda: self._toggle_math_enabled(item.region.id)))
+                add_actions(calculation, [self.result_display_action, self.result_unit_action,
+                                          self.reset_cell_units_action], states)
                 scene_point = self.view.document_point(QPointF(point))
                 address = item.solver_at(scene_point)
                 if address is not None:
                     toggle = menu.addAction(SOLVER_LAYOUT_LABEL)
                     toggle.setCheckable(True)
                     toggle.setChecked(get_at(item.region.tree, address).structured_solver)
-                    toggle.triggered.connect(lambda: self._toggle_solver_layout(item.region.id, address))
+                    toggle.triggered.connect(lambda: targeted(lambda: self._toggle_solver_layout(item.region.id, address)))
                 index = item.result_cell_at(scene_point)
                 if index is not None and (cell := item.calculation.presentation.matrix_cell_at(index)) and cell[1]:
-                    menu.addAction("Единица элемента…", lambda: self._result_cell_unit_catalog(item.region.id, index))
-                menu.addActions([self.result_unit_action, self.reset_cell_units_action])
+                    calculation.addAction("Единица элемента…",
+                                          lambda: targeted(lambda: self._result_cell_unit_catalog(item.region.id, index)))
                 if item.result_box is not None and item.calculation.presentation.vector_shape is not None:
-                    self._add_vector_orientation_menu(menu, item.region)
-            if any(isinstance(self.document.region(key),TextRegion) for key in self.session.selected_ids):
+                    self._add_vector_orientation_menu(calculation, item.region)
+            if not select_on_action and any(isinstance(self.document.region(key),TextRegion) for key in self.session.selected_ids):
                 menu.addAction(self.text_controls.background_action)
-            if item is not None and isinstance(item.region, PlotRegion):
+            if isinstance(item, VectorPlotItem):
+                from .plot_export import add_plot_output_actions
+
+                add_plot_output_actions(menu, self, item)
+                menu.addSeparator()
                 menu.addAction("Параметры графика (Enter)", lambda: self.activate_region(item.region.id))
                 menu.addAction("Восстановить диапазоны графика (Ctrl+Shift+R)", item.reset_view)
                 menu.addAction("Показать всё на графике", lambda: item.reset_view(show_all=True))
@@ -736,9 +784,13 @@ class MainWindow(QMainWindow):
                                     ("Вниз (↓)", 0, -0.1), ("Вверх (↑)", 0, 0.1)):
                     navigation.addAction(label, lambda checked=False, dx=x, dy=y: item.pan_by_fraction(dx, dy))
             menu.addSeparator()
-        menu.addActions([self.paste_action, self.new_math_action, self.new_text_action, self.new_plot_action, self.new_image_action,
-                         self.select_all_action, self.undo_action, self.redo_action])
-        if self.active_region_id is not None:
+        history = self.session.history
+        add_actions(menu, [self.paste_action], {self.paste_action: self.paste_action.isEnabled()})
+        insert = self._add_region_menu(menu) if isinstance(item, FormulaItem) else menu
+        add_actions(insert, self._region_insert_actions())
+        add_actions(menu, [self.select_all_action, self.undo_action, self.redo_action],
+                    {self.undo_action: history.can_undo, self.redo_action: history.can_redo})
+        if self.active_region_id is not None and not select_on_action:
             menu.addActions([self.finish_action, self.cancel_edit_action])
             for source in self.insert_menus:
                 menu.addMenu(source)
@@ -746,6 +798,42 @@ class MainWindow(QMainWindow):
             menu.exec(self.view.viewport().mapToGlobal(point))
         finally:
             menu.deleteLater()
+
+    def _formula_copy_menu(self, menu: QMenu, item: FormulaItem) -> QMenu:
+        from .formula_export import add_formula_output_actions
+
+        copy_menu = QMenu("Копировать как", menu)
+        menu.addMenu(copy_menu)
+        add_formula_output_actions(copy_menu, self, item)
+        copy_menu.addSeparator()
+        return copy_menu
+
+    def _formula_calculation_menu(self, menu: QMenu, item: FormulaItem, toggle) -> QMenu:
+        calculation = QMenu("Вычисление и результат", menu)
+        menu.addMenu(calculation)
+        calculation.addActions([self.recalculate_action, self.stop_calculation_action])
+        calculation.addSeparator()
+        label = "Отключить вычисление" if item.region.enabled else "Включить вычисление"
+        calculation.addAction(label, toggle)
+        return calculation
+
+    def _region_insert_actions(self) -> tuple[QAction, ...]:
+        return self.new_math_action, self.new_text_action, self.new_plot_action, self.new_image_action
+
+    def _add_region_menu(self, menu: QMenu) -> QMenu:
+        insert = QMenu("Добавить область", menu)
+        menu.addMenu(insert)
+        return insert
+
+    def _editor_formula_context_menu(self, menu: QMenu) -> None:
+        item = self.view.items_by_id.get(self.active_region_id)
+        if isinstance(item, FormulaItem):
+            self._formula_copy_menu(menu, item).addActions(self.result_copy_actions)
+            calculation = self._formula_calculation_menu(menu, item, lambda: self._toggle_math_enabled(item.region.id))
+            calculation.addActions([self.result_display_action, self.result_unit_action, self.reset_cell_units_action])
+            if item.result_box is not None and item.calculation.presentation.vector_shape is not None:
+                self._add_vector_orientation_menu(calculation, item.region)
+            self._add_region_menu(menu).addActions(self._region_insert_actions())
 
     def _add_vector_orientation_menu(self, menu: QMenu, region: MathRegion) -> None:
         submenu = menu.addMenu("Ориентация вектора")
@@ -994,18 +1082,18 @@ class MainWindow(QMainWindow):
         self.session.mark_saved()
         self._sync_context()
 
-    def replace_document(self, document: Worksheet, *, recovered: bool = False) -> None:
+    def replace_document(self, document: Worksheet, *, recovered: bool = False,
+                         formula_layouts=None, prepared_scene=None) -> None:
         self._cancel_gesture()
         self.finish_editing()
         self.view.reset_gesture()
-        self.view.set_calculations({})
-        self.view.set_document(Worksheet())
         grid = replace(self.document.grid, step_mm=document.grid.step_mm)
         self.session = WorksheetSession(replace(document, grid=grid))
         if recovered:
             self.session.mark_recovered()
         self._reset_paste_sequence()
-        self.view.set_document(self.document)
+        self.view.replace_scene(self.document, {} if formula_layouts is None else formula_layouts,
+                                prepared=prepared_scene)
         self.view.home()
         self.navigation.sync_grid()
         self.calculation.set_debounce_ms(self.session.debounce_ms)
@@ -1334,7 +1422,9 @@ class MainWindow(QMainWindow):
             if self.editor.state.tree != region.tree or (self.editor.box and self.editor.box.unit_aliases == "source"):
                 # The serializer can introduce groups around nested expressions.
                 self.view.update_region(region, layout_editable(region.tree, formula_font()))
-        change = self.session.finish()
+        self._after_editing(was_text, self.session.finish())
+
+    def _after_editing(self, was_text: bool, change: RegionEdit | None = None) -> None:
         self.view.set_document(self.document)
         self._hide_editor()
         if not was_text:
@@ -1365,12 +1455,7 @@ class MainWindow(QMainWindow):
     def cancel_editing(self) -> None:
         was_text = self.editing_text
         self.session.cancel()
-        self.view.set_document(self.document)
-        self._hide_editor()
-        if not was_text:
-            self.calculation.synchronize(self.document)
-        self._sync_context()
-        self._notify_change()
+        self._after_editing(was_text)
 
     def _escape(self) -> None:
         if self.session.context == CommandContext.GESTURE:
@@ -1405,8 +1490,7 @@ class MainWindow(QMainWindow):
         elif self.active_region_id is not None:
             self.editor.undo()
         else:
-            self.session.undo_document()
-            self._refresh_document()
+            self._step_document_history(forward=False)
 
     def redo(self) -> None:
         if self.editing_text:
@@ -1414,8 +1498,16 @@ class MainWindow(QMainWindow):
         elif self.active_region_id is not None:
             self.editor.redo()
         else:
-            self.session.redo_document()
-            self._refresh_document()
+            self._step_document_history(forward=True)
+
+    def _step_document_history(self, *, forward: bool) -> None:
+        command = self.session.redo_document() if forward else self.session.undo_document()
+        if command is None:
+            return
+        self._refresh_document()
+        if not command.before_settings:
+            previous = command.before if forward else command.after
+            self.view.reveal_history_regions(self.session.selected_ids, previous)
 
     def _begin_move(self) -> None:
         self.session.begin_move()
@@ -1624,9 +1716,11 @@ class MainWindow(QMainWindow):
         can_copy = not gesture and not self.editing_text and any(isinstance(self.document.region(key),TextRegion) or has_current_result(records.get(key)) for key in self._result_copy_ids())
         for action in self.result_copy_actions:
             action.setEnabled(can_copy)
-        self.copy_polynomial_action.setEnabled(can_copy and copyable_symbolic_expression(
+        can_copy_polynomial = can_copy and copyable_symbolic_expression(
             self._result_copy_ids(), records, polynomial=True,
-        ) is not None)
+        ) is not None
+        self.copy_polynomial_action.setVisible(can_copy_polynomial)
+        self.copy_polynomial_action.setEnabled(can_copy_polynomial)
         self.recalculate_action.setEnabled(not gesture)
         self.stop_calculation_action.setEnabled(controller.active is not None or controller.phase == 'waiting')
         identifier = self._result_identifier()
@@ -1784,9 +1878,9 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def new_document_window(self, *, document: Worksheet | None = None,
-                            path: Path | None = None, revision: FileRevision | None = None):
+                            path: Path | None = None, revision: FileRevision | None = None, formula_layouts=None):
         window = MainWindow(settings=self.interface_settings.store, source_document=self.document,
-                            document=document, automatic=self.calculation.automatic)
+                            document=document, automatic=self.calculation.automatic, formula_layouts=formula_layouts)
         if path is not None:
             window.files.path, window.files.revision = path, revision
             window.files.title_changed()
@@ -1835,11 +1929,10 @@ class MainWindow(QMainWindow):
                 return
             position, current_source = cell
             try:
-                unit = parse_unit(current_source, registry=registry)
+                dimension, kind = unit_signature(current_source, registry=registry)
             except EngineError as error:
                 self.statusBar().showMessage(error.diagnostic.message)
                 return
-            dimension, kind = unit.dimension, unit.kind
             row, col = position
             previous = next((unit for r, c, unit in current.cell_units if (r, c) == position), None)
             title = f"Единица элемента ({row + 1}, {col + 1})"
@@ -1861,7 +1954,7 @@ class MainWindow(QMainWindow):
             else:
                 if source is not None:
                     try:
-                        matrix_display_unit(source, dimension, registry, EvaluationBudget(DEFAULT_LIMITS), kind=kind)
+                        check_matrix_unit_signature(unit_signature(source, registry=registry), dimension, kind)
                     except EngineError as error:
                         self.statusBar().showMessage(error.diagnostic.message)
                         return

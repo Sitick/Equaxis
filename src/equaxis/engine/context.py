@@ -12,9 +12,11 @@ import sympy as sp
 from equaxis.units import DIMENSIONLESS, Dimension, ParsedUnit, QuantityValue, SI_REGISTRY, UnitDefinition, UnitKind, UnitRegistry
 from equaxis.units.values import Unit
 
-from .ast import AttachUnit, DERIVATIVE_ARITY, DISCRETE_OPERATORS, Expression, Name, Span
+from .ast import Expression, Span
 from .diagnostics import Diagnostic, EngineError
-from .functions import FUNCTIONS
+from .identifiers import LOGICAL_KEYWORDS as LOGICAL_KEYWORDS
+from .identifiers import ORIGIN_NAME, RESERVED_NAMES
+from .identifiers import formal_symbol_argument as formal_symbol_argument
 from .limits import DEFAULT_LIMITS, EvaluationLimits, check_matrix_size, check_number, check_precision
 from .numerics import is_finite_number
 from .scalar_value import ScalarValue, check_source_digits, minimum_source_digits
@@ -272,22 +274,7 @@ class UserFunction:
 
 
 Binding: TypeAlias = Value | UserFunction
-LOGICAL_KEYWORDS = ("and", "xor", "or", "not", "true", "false")
-ORIGIN_NAME = "ORIGIN"
 DEFAULT_ORIGIN = ScalarValue(sp.S.Zero)
-RESERVED_NAMES = frozenset(FUNCTIONS) | frozenset(DERIVATIVE_ARITY) | frozenset(LOGICAL_KEYWORDS) | {"integrate", "lim", "solve", "nsolve", *DISCRETE_OPERATORS,
-    ORIGIN_NAME, "const", "vectorize", "undefined",
-}
-
-
-def formal_symbol_argument(variable: Expression, *, allow_unit: bool = False) -> Name:
-    if allow_unit and isinstance(variable, AttachUnit):
-        variable = variable.operand
-    if not isinstance(variable, Name) or variable.identifier in RESERVED_NAMES:
-        raise EngineError(Diagnostic(
-            "invalid_symbolic_variable", "Второй аргумент должен быть обычным незарезервированным именем", variable.span,
-        ))
-    return variable
 
 
 def validate_origin(value: Binding, span: Span | None = None) -> None:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QRectF, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QGraphicsItem
+from PySide6.QtWidgets import QApplication, QGraphicsItem
 
 from .geometry import DISPLAY_UNITS_PER_MM
 from .image import MAX_IMAGE_BYTES, ImageData, ImageRegion, check_image_dimensions
@@ -35,6 +35,13 @@ def read_image_file(path: Path) -> ImageData:
 
 def has_image_data(mime) -> bool:
     return mime.hasImage() or mime.hasFormat("image/png") or mime.hasFormat("image/jpeg")
+
+
+def copy_image_to_clipboard(image: QImage) -> None:
+    clipboard = QApplication.clipboard()
+    clipboard.setImage(image)
+    if clipboard.image().size() != image.size():
+        raise OSError("Не удалось подтвердить запись изображения в буфер обмена.")
 
 
 def read_image_clipboard(mime) -> ImageData:

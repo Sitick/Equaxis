@@ -1,4 +1,4 @@
-"""Validation and model conversion for the supported FILE_FORMAT.md schemas."""
+"""Validation of EQX schema 22 and construction of its worksheet model."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -12,7 +12,6 @@ from equaxis.worksheet import (
     GridSettings, MathRegion, PageMargins, PageSettings, Position, RegionDisplay,
     TextFormat, TextParagraph, TextRegion, TextRun, TextStyle, Worksheet,
 )
-from equaxis.worksheet.order import validate_row_height
 from equaxis.worksheet.image import ImageData, ImageRegion, MAX_DOCUMENT_IMAGE_PIXELS, MAX_IMAGE_SIZE_MM
 from equaxis.worksheet.model import Region
 from equaxis.worksheet.plot import (
@@ -22,7 +21,7 @@ from equaxis.worksheet.plot import (
     SamplingRange, VariableSeries, VectorSeries, migrate_vector_series, named_curves,
 )
 from equaxis.worksheet.pages import MAX_PAPER_MM, MIN_PAPER_MM, PAPER_SIZES
-from equaxis.worksheet.settings import MAX_COORDINATE_MM, finite_number, validate_region_id
+from equaxis.worksheet.settings import MAX_COORDINATE_MM, finite_number, validate_region_id, validate_row_height
 from equaxis.worksheet.text import (
     MAX_PARAGRAPHS, MAX_RUNS, MAX_TEXT_CHARACTERS, MAX_TEXT_WIDTH_MM, MIN_TEXT_WIDTH_MM, check_color,
 )
@@ -196,13 +195,8 @@ def _cell_units(field: _Field) -> tuple:
     return tuple(entries)
 
 
-def _result_display(field: _Field, version: int) -> RegionDisplay:
-    keys = ("result_unit", "formatting", "inherit")
-    if version >= 17:
-        keys += ("cell_units",)
-    if version >= 19:
-        keys += ("vector_orientation",)
-    data = field.mapping(keys)
+def _result_display(field: _Field) -> RegionDisplay:
+    data = field.mapping(("result_unit", "formatting", "inherit", "cell_units", "vector_orientation"))
     unit = field.member(data, "result_unit", _nullable(lambda item: _length(item, MAX_RESULT_UNIT_LENGTH, minimum=1)), None)
     profile = field.member(data, "formatting", _profile, _DISPLAY)
     inherit = field.member(data, "inherit", _boolean, True)
@@ -244,10 +238,10 @@ _STYLE_FIELDS = {
 _RUN_STYLE_FIELDS = {key: _nullable(reader) for key, reader in _STYLE_FIELDS.items()}
 
 
-def _math(field: _Field, data: dict[str, Node], identifier: str, position: Position, version: int) -> MathRegion:
+def _math(field: _Field, data: dict[str, Node], identifier: str, position: Position) -> MathRegion:
     if ("source" in data) == ("draft" in data):
         raise field.error("Требуется ровно одно поле source или draft")
-    display = field.member(data, "display", lambda item: _result_display(item, version), _REGION_DISPLAY,
+    display = field.member(data, "display", _result_display, _REGION_DISPLAY,
                            code=Code.INVALID_SETTINGS)
     layout = _Field(data["structured_solvers"], f"{field.path}.structured_solvers") if "structured_solvers" in data else field
     indices = field.member(data, "structured_solvers", _structured_solvers, ())
@@ -315,9 +309,10 @@ def _paragraphs(field: _Field) -> tuple[TextParagraph, ...]:
 
 _COMMON_FIELDS = ("type", "id", "position")
 _REGION_FIELDS = {
-    "math": (*_COMMON_FIELDS, "source", "draft", "display"),
+    "math": (*_COMMON_FIELDS, "source", "draft", "display", "structured_solvers", "enabled"),
     "text": (*_COMMON_FIELDS, "paragraphs", "width_mm", "style", "background"),
-    "plot": (*_COMMON_FIELDS, "series", "width_mm", "height_mm", "title", "x_label", "y_label"),
+    "plot": (*_COMMON_FIELDS, "series", "width_mm", "height_mm", "title", "x_label", "y_label",
+             *PLOT_DISPLAY_FIELDS, "view_state"),
     "image": (*_COMMON_FIELDS, "data", "width_mm"),
 }
 
@@ -335,10 +330,10 @@ def _sampling(field: _Field) -> SamplingRange:
     )
 
 
-def _series(field: _Field, version: int) -> PlotSeries:
+def _series(field: _Field) -> PlotSeries:
     axes = ("x_source", "y_source")
     data = field.read(dict)
-    if version >= 5 and "curves" in data:
+    if "curves" in data:
         keys = ("curves", "x_unit", "y_unit", "legend")
         data = field.mapping(keys, required=("curves",))
         def curves(source):
@@ -349,8 +344,7 @@ def _series(field: _Field, version: int) -> PlotSeries:
             for index, value in enumerate(entries):
                 entry = source.element(index, value)
                 required = ("id", "x_variable", "y_variable")
-                keys = (*required, "label", "style") if version >= 6 else (*required, "label")
-                fields = entry.mapping(keys, required=required)
+                fields = entry.mapping((*required, "label", "style"), required=required)
                 label = entry.member(fields, "label", lambda item: _length(item, MAX_PLOT_LABEL_LENGTH), "")
                 style = entry.member(fields, "style", _curve_style, CurveStyle())
                 result.append(entry.checked(PlotCurve, entry.member(fields, "x_variable", _plot_source),
@@ -361,11 +355,11 @@ def _series(field: _Field, version: int) -> PlotSeries:
                              field.member(data, "x_unit", _nullable(_plot_source), None),
                              field.member(data, "y_unit", _nullable(_plot_source), None),
                              field.member(data, "legend", _boolean, True))
-    if version >= 4 and ("x_variable" in data or "y_variable" in data):
+    if "x_variable" in data or "y_variable" in data:
         variables = ("x_variable", "y_variable")
         field.mapping(variables, required=variables)
         return field.checked(VariableSeries, *(field.member(data, key, _plot_source) for key in variables))
-    if version == 2 or "mode" not in data:
+    if "mode" not in data:
         field.mapping(axes, required=axes)
         series = VectorSeries(*(field.member(data, key, _plot_source) for key in axes))
         return migrate_vector_series(series)
@@ -415,9 +409,9 @@ def _plot_view_state(field: _Field) -> PlotViewState:
     return _overrides(field, {"x": bounds, "y": bounds, "pin": pin}, PlotViewState())
 
 
-def _plot(field: _Field, data: dict[str, Node], identifier: str, position: Position, version: int) -> PlotRegion:
-    series = field.member(data, "series", lambda member: _series(member, version))
-    if version >= 4 and isinstance(series, VariableSeries):
+def _plot(field: _Field, data: dict[str, Node], identifier: str, position: Position) -> PlotRegion:
+    series = field.member(data, "series", _series)
+    if isinstance(series, VariableSeries):
         series = named_curves(series, identifier)
     width = field.member(data, "width_mm", _number_range(MIN_PLOT_WIDTH_MM, MAX_PLOT_SIZE_MM), 120)
     height = field.member(data, "height_mm", _number_range(MIN_PLOT_HEIGHT_MM, MAX_PLOT_SIZE_MM), 80)
@@ -430,7 +424,7 @@ def _plot(field: _Field, data: dict[str, Node], identifier: str, position: Posit
                          view_state=field.member(data, "view_state", _plot_view_state, PlotViewState()))
 
 
-def _regions(field: _Field, version: int) -> tuple[Region, ...]:
+def _regions(field: _Field) -> tuple[Region, ...]:
     result = []
     identifiers = set()
     image_pixels = 0
@@ -440,20 +434,8 @@ def _regions(field: _Field, version: int) -> tuple[Region, ...]:
     for index, node in enumerate(entries):
         region = field.element(index, node)
         data = region.read(dict)
-        types = ("math", "text", "plot") if version >= 2 else ("math", "text")
-        if version >= 22:
-            types = (*types, "image")
-        kind = region.member(data, "type", _choice(*types))
-        keys = _REGION_FIELDS[kind]
-        if kind == "plot" and version >= 6:
-            keys = (*keys, *PLOT_DISPLAY_FIELDS)
-        if kind == "plot" and version >= 21:
-            keys = (*keys, "view_state")
-        if kind == "math" and version >= 18:
-            keys = (*keys, "structured_solvers")
-        if kind == "math" and version >= 20:
-            keys = (*keys, "enabled")
-        region.mapping(keys, required=_COMMON_FIELDS)
+        kind = region.member(data, "type", _choice(*_REGION_FIELDS))
+        region.mapping(_REGION_FIELDS[kind], required=_COMMON_FIELDS)
         identifier = region.member(data, "id", _string)
         id_field = _Field(data["id"], f"{region.path}.id")
         id_field.checked(validate_region_id, identifier)
@@ -462,9 +444,9 @@ def _regions(field: _Field, version: int) -> tuple[Region, ...]:
         identifiers.add(identifier)
         position = region.member(data, "position", _position)
         if kind == "plot":
-            result.append(_plot(region, data, identifier, position, version))
+            result.append(_plot(region, data, identifier, position))
         elif kind == "math":
-            result.append(_math(region, data, identifier, position, version))
+            result.append(_math(region, data, identifier, position))
         elif kind == "text":
             result.append(_text(region, data, identifier, position))
         else:
@@ -477,16 +459,14 @@ def _regions(field: _Field, version: int) -> tuple[Region, ...]:
     return tuple(result)
 
 
-def _calculation(field: _Field, version: int) -> CalculationSettings:
+def _calculation(field: _Field) -> CalculationSettings:
     readers = {
         "precision": _int_range(1, DEFAULT_LIMITS.max_precision),
         "max_vector_elements": _int_range(1, 100_000),
+        "mode": _choice(*(mode.value for mode in ComputationMode)),
+        "formula_budget_multiplier": _integer,
+        "document_budget_multiplier": _integer,
     }
-    if version >= 7:
-        readers["mode"] = _choice(*(mode.value for mode in ComputationMode))
-    if version >= 9:
-        readers["formula_budget_multiplier"] = _integer
-        readers["document_budget_multiplier"] = _integer
     return _overrides(field, readers, _CALCULATION)
 
 
@@ -538,6 +518,7 @@ class WorksheetData:
 
 
 _SETTINGS = {
+    "calculation": _calculation,
     "row_height_mm": _row_height,
     "display": _profile,
     "text_defaults": _text_style,
@@ -546,26 +527,24 @@ _SETTINGS = {
 }
 
 
-def _settings(field: _Field, version: int) -> dict:
-    readers = {**_SETTINGS, "calculation": lambda calculation: _calculation(calculation, version)}
-    data = field.mapping(readers)
-    return {key: field.member(data, key, readers[key]) for key in data}
-
-
-def _read_worksheet(root: _Field, version: int) -> WorksheetData:
-    data = root.mapping(("version", "title", "settings", "regions"), required=("regions",))
-    title = root.member(data, "title", _string, "Без названия")
-    settings = root.member(data, "settings", lambda field: _settings(field, version), {}, code=Code.INVALID_SETTINGS)
-    return WorksheetData(root.member(data, "regions", lambda field: _regions(field, version)), title, **settings)
+def _settings(field: _Field) -> dict:
+    data = field.mapping(_SETTINGS)
+    return {key: field.member(data, key, _SETTINGS[key]) for key in data}
 
 
 def validate_schema(document: Node) -> WorksheetData:
     root = _Field(document, "$")
     data = root.read(dict)
     version = root.member(data, "version", _integer)
-    if version not in range(1, SCHEMA_VERSION + 1):
-        raise data["version"].error(Code.UNSUPPORTED_VERSION, "Неподдерживаемая версия схемы Equaxis", "$.version")
-    return _read_worksheet(root, version)
+    if version != SCHEMA_VERSION:
+        message = f"Схема EQX {version} не поддерживается. Требуется схема {SCHEMA_VERSION}."
+        if 1 <= version < SCHEMA_VERSION:
+            message += " Создайте копию документа отдельной утилитой конвертации EQX."
+        raise data["version"].error(Code.UNSUPPORTED_VERSION, message, "$.version")
+    root.mapping(("version", "title", "settings", "regions"), required=("regions",))
+    title = root.member(data, "title", _string, "Без названия")
+    settings = root.member(data, "settings", _settings, {}, code=Code.INVALID_SETTINGS)
+    return WorksheetData(root.member(data, "regions", _regions), title, **settings)
 
 
 def restore_worksheet(data: WorksheetData) -> Worksheet:
