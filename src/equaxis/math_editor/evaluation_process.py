@@ -1,6 +1,7 @@
 """Asynchronous transport and scheduling for one formula in a Qt window."""
 
 from dataclasses import replace
+from time import monotonic
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
@@ -115,8 +116,13 @@ class WorkerTransport(QObject):
     def close(self) -> None:
         self._closing = True
         self.cancel()
-        if not self.idle:
-            self._process.waitForFinished(1000)
+        deadline = monotonic() + 1
+        while self._process.state() != QProcess.ProcessState.NotRunning:
+            remaining_ms = round((deadline - monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            # A pipe error can end the wait before Qt observes process exit.
+            self._process.waitForFinished(remaining_ms)
 
     def _fail(self, code: str, message: str) -> None:
         failure = self._failure_reply(Diagnostic(code, message))

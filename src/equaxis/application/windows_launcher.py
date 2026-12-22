@@ -8,6 +8,46 @@ import sys
 import threading
 
 
+def _register_runtime() -> bool:
+    from ctypes import WinDLL, WinError, get_last_error
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
+    from .update_installation import update_gate
+
+    root = Path(sys.prefix).resolve().parent
+    gate_name = update_gate(root)
+    kernel = WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (HANDLE, BOOL, LPCWSTR)
+    kernel.CreateMutexW.restype = HANDLE
+    kernel.OpenMutexW.argtypes = (DWORD, BOOL, LPCWSTR)
+    kernel.OpenMutexW.restype = HANDLE
+    kernel.WaitForSingleObject.argtypes = (HANDLE, DWORD)
+    kernel.WaitForSingleObject.restype = DWORD
+    kernel.ReleaseMutex.argtypes = (HANDLE,)
+    kernel.CloseHandle.argtypes = (HANDLE,)
+    gate = kernel.CreateMutexW(None, False, gate_name)
+    if not gate:
+        raise WinError(get_last_error())
+    try:
+        if kernel.WaitForSingleObject(gate, 0) not in (0, 0x80):
+            return False
+        try:
+            setup = kernel.OpenMutexW(0x00100000, False, gate_name + ".Setup")
+            setup_active = bool(setup) or get_last_error() != 2
+            if setup:
+                kernel.CloseHandle(setup)
+            if setup_active:
+                return False
+            # Keep both presence handles for the entire lifetime of this process.
+            for name in ("Equaxis.Equaxis.WindowsApp", gate_name + ".Running"):
+                if not kernel.CreateMutexW(None, False, name):
+                    raise WinError(get_last_error())
+            return True
+        finally:
+            kernel.ReleaseMutex(gate)
+    finally:
+        kernel.CloseHandle(gate)
+
+
 def main() -> int:
     directory = Path(os.environ["LOCALAPPDATA"]) / "Equaxis" / "logs"
     directory.mkdir(parents=True, exist_ok=True)
@@ -31,15 +71,16 @@ def main() -> int:
 
     logger.info("Starting Equaxis with %s", sys.executable)
     try:
-        from ctypes import WinDLL, WinError, get_last_error, windll
-        from ctypes.wintypes import BOOL, HANDLE, LPCWSTR
+        from ctypes import windll
 
-        # Inno Setup waits for running instances to close before uninstalling.
-        kernel = WinDLL("kernel32", use_last_error=True)
-        kernel.CreateMutexW.argtypes = (HANDLE, BOOL, LPCWSTR)
-        kernel.CreateMutexW.restype = HANDLE
-        if not kernel.CreateMutexW(None, False, "Equaxis.Equaxis.WindowsApp"):
-            raise WinError(get_last_error())
+        if not _register_runtime():
+            logger.warning("Startup blocked by an active or unfinished deployment")
+            deployment_log = directory / "setup-deployment.log"
+            windll.user32.MessageBoxW(
+                None, f"Дождитесь завершения обновления Equaxis. Если мастер закрыт, проверьте журнал "
+                      f"развёртывания.\n{deployment_log}", "Equaxis", 0x30,
+            )
+            return 1
 
         # Match the Start menu and desktop shortcuts to the window on the taskbar.
         windll.shell32.SetCurrentProcessExplicitAppUserModelID("Equaxis.Equaxis")

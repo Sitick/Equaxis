@@ -74,6 +74,7 @@ from .text_controls import TextControls, TextDefaultsDialog
 from .page_dialog import PageDialog
 from .source_dialog import SourceDialog
 from .document_files import DocumentFiles
+from .update_controls import UpdateControls
 
 
 _ACCELERATION_SETTING = "application/calculation/allow_acceleration"
@@ -175,6 +176,8 @@ class MainWindow(QMainWindow):
         self.docks = {}
         self.files = DocumentFiles(self)
         self._build_actions()
+        self.updates = UpdateControls(self)
+        self.updates.add_actions()
         self._build_panels()
         self._build_page_actions()
         self.text_controls = TextControls(self)
@@ -1978,6 +1981,13 @@ class MainWindow(QMainWindow):
             self.restoreState(self._default_state, LAYOUT_VERSION)
             ensure_accessible(self)
 
+    def close_for_update(self) -> bool:
+        self.files._allow_close = True
+        try:
+            return self.close()
+        finally:
+            self.files._allow_close = False
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._closing:
             super().closeEvent(event)
@@ -1986,10 +1996,11 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._closing = True
+        self.updates.close()
         self._restore_timer.stop()
         self._cancel_gesture()
         self.finish_editing()
-        self.files.shutdown()
+        self.files.shutdown(updating=self.calculation.draining_for_update)
         self.calculation.close()
         self.view.release_document()
         if self._clipboard_connection:

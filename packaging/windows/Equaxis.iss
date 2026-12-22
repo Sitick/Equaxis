@@ -71,7 +71,7 @@ Root: HKCU; Subkey: "Software\{#RegistrationName}\Capabilities\FileAssociations"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegistrationName}"; ValueData: "Software\{#RegistrationName}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\Equaxis.exe"; Description: "Запустить Equaxis"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\Equaxis.exe"; Description: "Запустить Equaxis"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked; Check: RunAfterSetup
 
 [Code]
 const
@@ -85,7 +85,7 @@ const
 
 var
   PreviousPath, PreviousVersion, DeployedPath: String;
-  AllowDowngrade, SetupSucceeded, CommitFailed: Boolean;
+  AllowDowngrade, SetupSucceeded, CommitFailed, AutomaticUpdate: Boolean;
   DeploymentProgress: TOutputProgressWizardPage;
   RegistrationProgress: TNewProgressBar;
   RegistrationStageLabel: TNewStaticText;
@@ -191,11 +191,26 @@ begin
   Result := False;
 end;
 
+function CreateUpdateMutex(Attributes: LongWord; Owner: Boolean; Name: String): LongWord;
+  external 'CreateMutexW@kernel32.dll stdcall';
+
+function RunAfterSetup(): Boolean;
+begin
+  Result := not AutomaticUpdate;
+end;
+
 function InitializeSetup(): Boolean;
+var
+  Gate: String;
+  I: Integer;
 begin
   Result := True;
+  AutomaticUpdate := HasSwitch('/EQXUPDATE');
   if not RegKeyExists(HKCU, UninstallKey) then
+  begin
+    Result := not AutomaticUpdate;
     Exit;
+  end;
   if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', PreviousPath) or
      not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', PreviousVersion) or
      (PreviousPath = '') or (VersionOrder(PreviousVersion) < 0) then
@@ -206,6 +221,25 @@ begin
     Exit;
   end;
   PreviousPath := RemoveBackslashUnlessRoot(ExpandFileName(PreviousPath));
+  if AutomaticUpdate then
+  begin
+    Result := False;
+    if (ExpandConstant('{param:EQXPREVIOUS|}') <> PreviousVersion) or
+       (VersionOrder('{#AppVersion}') <= VersionOrder(PreviousVersion)) then
+    begin
+      Log('EQAXIS_UPDATE_VERSION_CHANGED');
+      Exit;
+    end;
+    Gate := ExpandConstant('{param:EQXGATE|}');
+    if (Copy(Gate, 1, 22) <> 'Global\Equaxis.Update.') or (Length(Gate) <> 86) or
+       not CheckForMutexes(Gate) then
+      Exit;
+    for I := 23 to Length(Gate) do
+      if Pos(Gate[I], '0123456789abcdef') = 0 then
+        Exit;
+    Result := CreateUpdateMutex(0, False, Gate + '.Setup') <> 0;
+    Exit;
+  end;
   if VersionOrder(PreviousVersion) > VersionOrder('{#AppVersion}') then
   begin
     if WizardSilent then
@@ -418,15 +452,26 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Target, Bundle, Arguments: String;
+  Target, Bundle, Arguments, RegisteredPath, RegisteredVersion: String;
   Code: Integer;
 begin
   Target := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
+  if AutomaticUpdate and
+     (not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', RegisteredPath) or
+      not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', RegisteredVersion) or
+      (CompareText(RemoveBackslashUnlessRoot(ExpandFileName(RegisteredPath)), PreviousPath) <> 0) or
+      (RegisteredVersion <> PreviousVersion)) then
+  begin
+    Log('EQAXIS_UPDATE_VERSION_CHANGED');
+    Result := 'Регистрация Equaxis изменилась. Выполните проверку обновлений заново.';
+    Exit;
+  end;
   Result := DestinationError(Target);
   if Result <> '' then
     Exit;
   if CheckForMutexes(AppMutexName) then
   begin
+    Log('EQAXIS_UPDATE_APP_RUNNING');
     Result := 'Закройте Equaxis и повторите установку.';
     Exit;
   end;
@@ -435,6 +480,7 @@ begin
     ' -InstalledBytes {#InstalledBytes} -TemporaryBytes {#TemporaryBytes} -LogFile "' + DeploymentLog() + '"';
   if not RunPowershell(ExpandConstant('{tmp}\Space.ps1'), Arguments) then
   begin
+    Log('EQAXIS_UPDATE_SPACE');
     Result := 'Недостаточно места или не удалось проверить свободное место на целевом и временном томах.' + #13#10 +
       DeploymentLog();
     Exit;
@@ -449,13 +495,20 @@ begin
     if not ForceDirectories(Bundle) or not Exec(ExpandConstant('{sys}\tar.exe'),
       '-xf "' + ExpandConstant('{tmp}\payload.zip') + '" -C "' + Bundle + '"',
       '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    begin
+      Log('EQAXIS_UPDATE_UNPACK_FAILED');
       Exit;
+    end;
 
     Result := 'Не удалось развернуть Equaxis.' + #13#10 + DeploymentLog();
     if not Deployment('Prepare', Target) then
     begin
       if DirExists(AddBackslash(Target) + BackupName) then
-        Deployment('Rollback', Target);
+      begin
+        if Deployment('Rollback', Target) then
+          Log('EQAXIS_UPDATE_ROLLED_BACK');
+      end;
+      Log('EQAXIS_UPDATE_PREPARE_FAILED');
       Exit;
     end;
     DeployedPath := Target;
@@ -482,24 +535,32 @@ begin
     SetupSucceeded := True;
     CommitFailed := not Deployment('Commit', DeployedPath);
     if CommitFailed then
+    begin
+      Log('EQAXIS_UPDATE_COMMIT_FAILED');
       SuppressibleMsgBox('Не удалось убрать резервные файлы после установки.' + #13#10 + DeploymentLog(),
         mbError, MB_OK, IDOK);
+    end;
   end;
 end;
 
 function GetCustomSetupExitCode(): Integer;
 begin
   if CommitFailed then
-    Result := 1
+    Result := 20
   else
     Result := 0;
 end;
 
 procedure DeinitializeSetup();
 begin
-  if (DeployedPath <> '') and not SetupSucceeded and not Deployment('Rollback', DeployedPath) then
-    SuppressibleMsgBox('Не удалось завершить восстановление предыдущей установки.' + #13#10 + DeploymentLog(),
-      mbError, MB_OK, IDOK);
+  if (DeployedPath <> '') and not SetupSucceeded then
+  begin
+    if Deployment('Rollback', DeployedPath) then
+      Log('EQAXIS_UPDATE_ROLLED_BACK')
+    else
+      SuppressibleMsgBox('Не удалось завершить восстановление предыдущей установки.' + #13#10 + DeploymentLog(),
+        mbError, MB_OK, IDOK);
+  end;
 end;
 
 function InitializeUninstall(): Boolean;

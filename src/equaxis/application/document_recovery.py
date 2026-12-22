@@ -262,6 +262,10 @@ class DocumentRecovery(QObject):
             self.files.window.statusBar().showMessage("Документ восстановлен. Сохраните изменения.", 8000)
         self.files._proceed(apply)
 
-    def close(self) -> None:
+    def close(self, *, preserve: bool = False) -> None:
         self.timer.stop()
+        if preserve:
+            if self.lease is not None:
+                self.lease.lock.unlock()
+            return
         self.reset()

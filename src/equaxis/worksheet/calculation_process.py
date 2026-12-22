@@ -41,6 +41,7 @@ class DocumentProcess(WorkerTransport):
         self._request = None
         self._calculation_limits = None
         self._pending_payload = None
+        self._exit_requested = False
         self._reusable = False
         self._chunks = []
         self._reply_bytes = 0
@@ -60,11 +61,20 @@ class DocumentProcess(WorkerTransport):
 
     @property
     def ready(self):
-        return self.session_id is not None and self.running and not self.busy
+        return self.session_id is not None and self.running and not (self.busy or self._exit_requested)
 
     @property
     def can_format(self):
         return self._reusable and self.ready
+
+    def request_idle_exit(self) -> bool:
+        """Let the session finish its current frame and exit on EOF."""
+        if self.idle:
+            return True
+        if self.ready:
+            self._exit_requested = True
+            self._process.closeWriteChannel()
+        return False
 
     def start_document(self, snapshot, *, full=True):
         assert self.idle or self.ready
@@ -202,6 +212,8 @@ class WorksheetCalculation(QObject):
             self._connect_worker()
         self._pending = None
         self._closed = False
+        self._draining_for_update = False
+        self._resume_after_drain = False
         self.automatic = False
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -225,6 +237,10 @@ class WorksheetCalculation(QObject):
 
     def _worker_available(self):
         if self._closed:
+            return
+        if self._draining_for_update:
+            if self._resume_after_drain:
+                self.resume_after_update_cancelled()
             return
         if self._worker.idle and self.controller.phase == 'ready' and self._pending is None:
             self.controller.fail(Diagnostic('worker_failed', 'Сессия вычисления завершилась; требуется пересчёт'))
@@ -311,7 +327,7 @@ class WorksheetCalculation(QObject):
         return False
 
     def _automatic_request(self):
-        if self.automatic and not self._closed:
+        if self.automatic and not (self._closed or self._draining_for_update):
             self.calculate(self._source_document, full=False)
 
     def calculate(self, document, *, full=True, **options):
@@ -334,7 +350,8 @@ class WorksheetCalculation(QObject):
             self._worker.cancel()
 
     def _start_pending(self):
-        if self._closed or self._pending is None or not (self.worker.idle or self.worker.ready):
+        if (self._closed or self._draining_for_update or self._pending is None
+                or not (self.worker.idle or self.worker.ready)):
             return
         snapshot, full = self._pending
         self._pending = None
@@ -361,6 +378,8 @@ class WorksheetCalculation(QObject):
         self._start_pending()
 
     def _format_if_ready(self):
+        if self._draining_for_update:
+            return
         preferences = self.controller.pending_formats()
         if not preferences:
             return
@@ -399,6 +418,31 @@ class WorksheetCalculation(QObject):
             worker.close()
             worker.deleteLater()
         self.set_automatic(self.automatic)
+
+    def drain_for_update(self) -> bool:
+        self._resume_after_drain = False
+        if not self._draining_for_update:
+            self._draining_for_update = True
+            self._debounce.stop()
+            self._obsolete.stop()
+        return self._worker is None or self._worker.request_idle_exit()
+
+    @property
+    def draining_for_update(self) -> bool:
+        return self._draining_for_update
+
+    def resume_after_update_cancelled(self) -> None:
+        if not self._draining_for_update:
+            return
+        if self._worker is not None and self._worker._exit_requested and not self._worker.idle:
+            self._resume_after_drain = True
+            return
+        self._draining_for_update = False
+        self._resume_after_drain = False
+        if self._pending is not None:
+            self._start_pending()
+        elif self.automatic:
+            self._schedule()
 
     def close(self):
         self._closed = True

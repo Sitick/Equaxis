@@ -520,54 +520,69 @@ class DocumentFiles(QObject):
         self.window.statusBar().showMessage(message, 6000)
         return message
 
-    def save(self, *, as_new: bool = False, after=None) -> None:
+    def save(self, *, as_new: bool = False, after=None, aborted=None) -> None:
         if self.busy:
+            if aborted is not None:
+                aborted()
             return
         if self.path is not None and not as_new:
-            self._save_to(self.path, self.revision, after)
+            self._save_to(self.path, self.revision, after, aborted)
             return
         selected = self._choose_save()
         if not selected:
+            if aborted is not None:
+                aborted()
             return
         path = _absolute(selected)
         if not path.suffix:
             path = path.with_suffix(".eqx")
         if path == self.path:
-            self._save_to(path, self.revision, after)
+            self._save_to(path, self.revision, after, aborted)
         else:
-            self._start(partial(file_revision, path), partial(self._confirm_destination, path, after),
+            self._start(partial(file_revision, path), partial(self._confirm_destination, path, after, aborted),
                         "Проверка файла назначения…")
 
-    def _confirm_destination(self, path, after, revision, error) -> None:
+    def _confirm_destination(self, path, after, aborted, revision, error) -> None:
         if error is not None:
             self._show_error("Не удалось сохранить документ", error)
+            if aborted is not None:
+                aborted()
             return
         if revision is not None:
             choice = self._ask("Замена файла", f"Файл «{path.name}» уже существует.", "Перезаписать", "Сохранить как")
             if choice == "alternate":
-                self.save(as_new=True, after=after)
-            if choice != "accept":
+                self.save(as_new=True, after=after, aborted=aborted)
                 return
-        self._save_to(path, revision, after, overwrite_unverified=revision is not None and revision.digest is None)
+            if choice != "accept":
+                if aborted is not None:
+                    aborted()
+                return
+        self._save_to(path, revision, after, aborted,
+                      overwrite_unverified=revision is not None and revision.digest is None)
 
-    def _save_to(self, path, expected, after, *, overwrite_unverified: bool = False) -> None:
+    def _save_to(self, path, expected, after, aborted, *, overwrite_unverified: bool = False) -> None:
         self.window._cancel_gesture()
         self.window.finish_editing()
         session = self.window.session
         point = session.save_point()
         document = self.window.document
         self._start(partial(save_file_versioned, document, path, expected, overwrite_unverified=overwrite_unverified),
-                    partial(self._saved, path, session, point, document.regions, after), "Сохранение документа…")
+                    partial(self._saved, path, session, point, document.regions, after, aborted),
+                    "Сохранение документа…")
 
-    def _saved(self, path, session, point, regions, after, revision, error) -> None:
+    def _saved(self, path, session, point, regions, after, aborted, revision, error) -> None:
         if self.window.session is not session:
+            if aborted is not None:
+                aborted()
             return
         if error is not None:
             if isinstance(error, DocumentError) and error.code == Code.FILE_CHANGED and not error.committed:
-                self._start(partial(file_revision, path), partial(self._resolve_conflict, path, after),
+                self._start(partial(file_revision, path), partial(self._resolve_conflict, path, after, aborted),
                             "Проверка внешней версии…")
             else:
                 self._show_error("Не удалось сохранить документ", error)
+                if aborted is not None:
+                    aborted()
             return
         self.path, self.revision = path, revision
         session.mark_saved(point, regions=regions)
@@ -578,9 +593,11 @@ class DocumentFiles(QObject):
         if after is not None:
             after()
 
-    def _resolve_conflict(self, path, after, revision, error) -> None:
+    def _resolve_conflict(self, path, after, aborted, revision, error) -> None:
         if error is not None:
             self._show_error("Не удалось проверить изменившийся документ", error)
+            if aborted is not None:
+                aborted()
             return
         if revision is None:
             message = "Файл был удалён или перемещён."
@@ -591,9 +608,12 @@ class DocumentFiles(QObject):
         choice = self._ask("Внешнее изменение файла", f"{message}\n{path}",
                            "Перезаписать", "Сохранить как")
         if choice == "accept":
-            self._save_to(path, revision, after, overwrite_unverified=revision is not None and revision.digest is None)
+            self._save_to(path, revision, after, aborted,
+                          overwrite_unverified=revision is not None and revision.digest is None)
         elif choice == "alternate":
-            self.save(as_new=True, after=after)
+            self.save(as_new=True, after=after, aborted=aborted)
+        elif aborted is not None:
+            aborted()
 
     def close_requested(self) -> bool:
         if self.busy:
@@ -610,9 +630,9 @@ class DocumentFiles(QObject):
         self._allow_close = not self.window.session.is_modified
         self.window.close()
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, updating: bool = False) -> None:
         self._deferred_close = False
-        self.recovery.close()
+        self.recovery.close(preserve=updating)
         self._poll.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
 

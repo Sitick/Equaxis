@@ -438,6 +438,8 @@ def prepare(target, runtime, manifest, *, token, registered_version, allow_downg
     except BaseException:
         try:
             rollback(target, token)
+            if previous_version:
+                print("EQAXIS_UPDATE_ROLLED_BACK", flush=True)
         except Exception as error:
             raise RuntimeError(f"Previous files remain at {old}. Rollback failed: {error}") from error
         raise

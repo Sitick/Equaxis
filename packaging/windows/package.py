@@ -157,6 +157,11 @@ def build(cache, work, output):
     shutil.copytree(repo / "src", source / "src", copy_function=copy_source,
                     ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
     copy_source(repo / "CHANGELOG.md", source / "src" / "equaxis" / "resources" / "CHANGELOG.md")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    update_helper = source / "src/equaxis/resources/EquaxisUpdate.exe"
+    subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
+                    f"/out:{update_helper}", "/reference:System.Windows.Forms.dll", HERE / "EquaxisUpdate.cs"],
+                   check=True)
 
     version = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     bundle = work / "bundle"
@@ -407,17 +412,19 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QLibraryInfo
 from PySide6.QtGui import QImageReader
-from PySide6 import QtPrintSupport, QtSvg, QtWidgets
+from PySide6 import QtNetwork, QtPrintSupport, QtSvg, QtWidgets
 import equaxis, numpy, pyqtgraph
 
 root = Path(sys.prefix).resolve()
-for module in (equaxis, numpy, pyqtgraph, QtPrintSupport, QtSvg, QtWidgets):
+for module in (equaxis, numpy, pyqtgraph, QtNetwork, QtPrintSupport, QtSvg, QtWidgets):
     if not any(parent.samefile(root) for parent in Path(module.__file__).parents):
         raise RuntimeError(f"Module loaded outside the venv: {module.__file__}")
 plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms" / "qwindows.dll"
 if not plugins.is_file() or not any(parent.samefile(root) for parent in plugins.parents):
     raise RuntimeError(f"Missing local Windows platform plugin: {plugins}")
 app = QCoreApplication([])
+if "schannel" not in QtNetwork.QSslSocket.availableBackends() or not QtNetwork.QSslSocket.supportsSsl():
+    raise RuntimeError("Missing Windows TLS backend for update checks")
 if b"jpeg" not in list(map(bytes, QImageReader.supportedImageFormats())):
     raise RuntimeError("Missing JPEG image decoder")
 """)

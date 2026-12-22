@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "equaxis"
-version = "1.0.0"
+version = "1.1.0"
 description = "Engineering worksheet with a native mathematics editor"
 license = "LicenseRef-Equaxis-GPL-3.0-only-with-MSVC-Runtime-Exception"
 license-files = ["LICENSE", "LICENSE-EXCEPTION.txt"]
@@ -22,7 +22,7 @@ equaxis = "equaxis.application.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-equaxis = ["resources/*.ico", "resources/*.png", "resources/*.md", "resources/help/*.md"]
+equaxis = ["resources/*.ico", "resources/*.png", "resources/*.md", "resources/help/*.md", "resources/EquaxisUpdate.exe"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]

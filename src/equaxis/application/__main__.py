@@ -34,6 +34,7 @@ def main() -> int:
         QTimer.singleShot(0, window, lambda: window.files.open(path, finished=window.files.recovery.offer))
     else:
         QTimer.singleShot(0, window, window.files.recovery.offer)
+    QTimer.singleShot(1000, window, window.updates.check_on_startup)
     return application.exec()
 
 
